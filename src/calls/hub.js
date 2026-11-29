@@ -2,6 +2,8 @@
 // and republishes them per request for SSE subscribers.
 
 import { dealerFromRow } from '../db.js';
+import { extractQuote } from '../core/extractQuote.js';
+import { rank } from '../core/rank.js';
 
 const STATUS_FOR_OUTCOME = { completed: 'completed', no_answer: 'no_answer', failed: 'failed' };
 const b = (v) => (v === true ? 1 : v === false ? 0 : null);
@@ -35,8 +37,13 @@ export class CallHub {
       ended: db.prepare('UPDATE calls SET status = ?, ended_at = ? WHERE id = ?'),
       insertQuote: db.prepare(
         `INSERT INTO quotes (call_id, in_stock, qty, unit_price, gst_included, eta_hours, brand, spec_match,
-                             conditions, confidence, needs_verify)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+                             conditions, confidence, needs_verify, evidence)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ),
+      quotesForRequest: db.prepare(
+        `SELECT q.*, c.dealer_id, d.name AS dealer_name FROM quotes q
+         JOIN calls c ON c.id = q.call_id JOIN dealers d ON d.id = c.dealer_id
+         WHERE c.request_id = ? ORDER BY q.id`
       ),
       callsForRequest: db.prepare(
         `SELECT c.id AS call_id, c.status, c.mode, d.id AS dealer_id, d.name AS dealer_name, d.area
@@ -138,12 +145,18 @@ export class CallHub {
     const status = STATUS_FOR_OUTCOME[ev.outcome] ?? 'failed';
     this.#sql.ended.run(status, ev.at, callId);
     let quoteId = null;
-    const q = ev.quote;
+    // Providers may hand over a structured quote; otherwise read it out of the transcript.
+    let q = ev.quote ?? null;
+    if (!q && ev.outcome === 'completed') {
+      const lines = JSON.parse(this.#sql.transcript.get(callId)?.transcript || '[]');
+      q = extractQuote(lines, this.#sql.request.get(requestId) ?? {}, { now: new Date(ev.at ?? Date.now()) });
+    }
     if (q) {
       quoteId = Number(
         this.#sql.insertQuote.run(
           callId, b(q.in_stock), q.qty ?? null, q.unit_price ?? null, b(q.gst_included), q.eta_hours ?? null,
-          q.brand ?? null, b(q.spec_match), q.conditions ?? null, q.confidence ?? null, q.needs_verify ? 1 : 0
+          q.brand ?? null, b(q.spec_match), q.conditions ?? null, q.confidence ?? null, q.needs_verify ? 1 : 0,
+          q.evidence ? JSON.stringify(q.evidence) : null
         ).lastInsertRowid
       );
     }
@@ -153,7 +166,24 @@ export class CallHub {
     });
     const left = (this.#open.get(requestId) ?? 1) - 1;
     this.#open.set(requestId, left);
-    if (left === 0) this.#publish(requestId, 'done', {});
+    if (left === 0) {
+      this.#publish(requestId, 'ranking', this.ranking(requestId));
+      this.#publish(requestId, 'done', {});
+    }
+  }
+
+  /** Ranked quotes for a request (DB-backed, so it also works after a restart). */
+  ranking(requestId) {
+    const request = this.#sql.request.get(requestId);
+    const quotes = this.#sql.quotesForRequest.all(requestId).map((r) => ({
+      ...r,
+      in_stock: r.in_stock == null ? null : r.in_stock === 1,
+      gst_included: r.gst_included == null ? null : r.gst_included === 1,
+      spec_match: r.spec_match == null ? null : r.spec_match === 1,
+      needs_verify: r.needs_verify === 1,
+      evidence: r.evidence ? JSON.parse(r.evidence) : null,
+    }));
+    return rank(quotes, { requestedQty: request?.qty ?? undefined });
   }
 
   #publish(requestId, type, data) {

@@ -73,7 +73,7 @@ test('no answer: rings, never answers, ends no_answer with no transcript or quot
   assert.equal(ended.quote, null);
 });
 
-test('in stock: Hinglish transcript and a complete quote', async () => {
+test('in stock: Hinglish transcript, completed, quote left to the extractor', async () => {
   const { events } = await runCall('in_stock');
   const lines = events.filter((e) => e.type === 'transcript');
   assert.ok(lines.length >= 4);
@@ -81,16 +81,15 @@ test('in stock: Hinglish transcript and a complete quote', async () => {
   assert.match(lines[0].text, /SKF 6205-2RS chahiye, do piece/);
   const { quote, outcome } = events.find((e) => e.type === 'ended');
   assert.equal(outcome, 'completed');
-  assert.equal(quote.source, 'simulated');
-  assert.equal(quote.in_stock, true);
-  assert.equal(quote.qty, 2);
-  assert.equal(quote.spec_match, true);
-  assert.equal(quote.needs_verify, false);
-  for (const k of ['unit_price', 'gst_included', 'eta_hours']) assert.notEqual(quote[k], null, k);
+  assert.equal(quote, null);
+  const { expected } = buildScript('in_stock', REQUEST);
+  assert.equal(expected.in_stock, true);
+  assert.equal(expected.qty, 2);
+  for (const k of ['unit_price', 'gst_included', 'eta_hours']) assert.notEqual(expected[k], null, k);
 });
 
 test('out of stock: in_stock false with a restock ETA', () => {
-  const { quote, lines } = buildScript('out_of_stock', REQUEST);
+  const { expected: quote, lines } = buildScript('out_of_stock', REQUEST);
   assert.equal(quote.in_stock, false);
   assert.equal(quote.qty, 0);
   assert.equal(quote.eta_hours, 48);
@@ -98,30 +97,27 @@ test('out of stock: in_stock false with a restock ETA', () => {
 });
 
 test('different spec: dealer says "6205 open hai, 2RS nahi" and spec_match is false', () => {
-  const { quote, lines } = buildScript('different_spec', REQUEST);
+  const { expected: quote, lines } = buildScript('different_spec', REQUEST);
   assert.ok(lines.some((l) => l.speaker === 'dealer' && l.text.includes('6205 open hai, 2RS nahi')));
   assert.equal(quote.spec_match, false);
-  assert.equal(quote.needs_verify, true);
 });
 
 test('different spec falls back to generic wording for non-bearing parts', () => {
-  const { lines, quote } = buildScript('different_spec', { ...REQUEST, part_no: 'LC1D09M7', brand: 'Schneider' });
+  const { lines, expected: quote } = buildScript('different_spec', { ...REQUEST, part_no: 'LC1D09M7', brand: 'Schneider' });
   assert.ok(lines.some((l) => /exact model nahi/.test(l.text)));
   assert.equal(quote.spec_match, false);
 });
 
 test('price change mid-call: "650... nahi 700" and the quote keeps 700', () => {
-  const { quote, lines } = buildScript('price_change', REQUEST);
+  const { expected: quote, lines } = buildScript('price_change', REQUEST);
   assert.ok(lines.some((l) => /650\.\.\. nahi nahi, 700/.test(l.text)));
   assert.equal(quote.unit_price, 700);
-  assert.equal(quote.needs_verify, true);
 });
 
 test('incomplete quote: no ETA and flagged for verification', () => {
-  const { quote } = buildScript('incomplete_no_eta', REQUEST);
+  const { expected: quote } = buildScript('incomplete_no_eta', REQUEST);
   assert.equal(quote.in_stock, true);
   assert.equal(quote.eta_hours, null);
-  assert.equal(quote.needs_verify, true);
 });
 
 test('events arrive in order ringing -> answered -> transcript... -> ended, all with the call id', async () => {

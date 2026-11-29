@@ -99,6 +99,10 @@ test('POST /api/requests then SSE streams simulated calls to the end', async () 
   assert.ok(events.every((e) => e.data.mode === 'simulated'));
   assert.ok(events.some((e) => e.type === 'transcript'));
   assert.equal(events.at(-1).type, 'done');
+  const ranking = events.find((e) => e.type === 'ranking').data;
+  assert.equal(ranking.ranked.length, ended.filter((e) => e.data.quote).length);
+  assert.ok(ranking.topPick, 'demo always yields a top pick (in-stock dealer is always called)');
+  assert.equal(ranking.topPick.in_stock, true);
 
   // Persisted
   const rows = db.prepare('SELECT status, mode, transcript FROM calls WHERE request_id = ?').all(id);

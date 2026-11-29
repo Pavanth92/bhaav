@@ -80,6 +80,7 @@ CREATE INDEX IF NOT EXISTS idx_orders_request ON orders(request_id);
 // Columns added after the first schema. Applied to existing databases by migrate().
 const ADDED_COLUMNS = [
   ['calls', 'provider_call_id', 'TEXT'],
+  ['quotes', 'evidence', 'TEXT'], // JSON: per-field {value, confidence, snippet} + verify list
 ];
 
 /** Create tables if missing. Safe to run repeatedly. */

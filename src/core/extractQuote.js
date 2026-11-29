@@ -1,0 +1,293 @@
+// extractQuote: dealer-call transcript -> quote schema, with per-field confidence and evidence.
+//
+//   extractQuote(lines, request, { now }) -> quote | null
+//     lines   [{ speaker: 'agent'|'dealer'|null, text }]   (null speaker is treated as dealer)
+//     request { part_no, brand, qty }
+//     now     Date used to turn "shaam tak" / "kal subah" into hours (IST)
+//
+// Rules
+//   - Only the dealer's words count as facts. An agent line counts only when the dealer
+//     affirms it on the next turn ("700 GST ke saath?" -> "Haan ...").
+//   - The last price the dealer stated or confirmed wins; a mid-call change lowers confidence.
+//   - Every field gets { value, confidence, snippet }. Fields below 0.7 that matter for this
+//     quote are listed in evidence.verify and set needs_verify = true.
+
+import { tokenize, findNumbers } from './hindiNumbers.js';
+import { PARTS } from '../seed-data.js';
+
+export const VERIFY_THRESHOLD = 0.7;
+const IST_OFFSET_MIN = 330;
+
+const TIME_UNITS = {
+  ghanta: 1, ghante: 1, ghanton: 1, ghanto: 1, hour: 1, hours: 1, hr: 1, hrs: 1,
+  minute: 1 / 60, minutes: 1 / 60, min: 1 / 60, mins: 1 / 60, minat: 1 / 60, minit: 1 / 60,
+  din: 24, dino: 24, day: 24, days: 24,
+  hafta: 168, hafte: 168, week: 168, weeks: 168,
+};
+const QTY_WORDS = new Set(['piece', 'pieces', 'pcs', 'pc', 'peice', 'nag', 'nos', 'units', 'unit', 'set', 'sets']);
+const PRICE_AFTER = new Set(['rupaye', 'rupay', 'rupaiye', 'rupees', 'rupee', 'rs', 'inr', 'ka', 'ki', 'mein', 'lagega', 'padega', 'gst', 'per', 'final', 'net', 'rate']);
+const PRICE_BEFORE = new Set(['₹', 'rs', 'inr', 'rate', 'price', 'daam', 'keemat']);
+const PRICE_CUES = new Set([...PRICE_AFTER, ...PRICE_BEFORE, 'rupaye', 'padega', 'lagega']);
+const FILLERS = new Set(['hi', 'bas', 'sirf', 'only', 'lagbhag', 'around', 'approx']);
+const CORRECTION = /\b(nahi|nahin|sorry|matlab|i mean|actually|galti)\b/;
+const AFFIRM = /^\W*(haan|han|haa|ha|ji|jee|yes|sahi|correct|bilkul|theek|thik|done)\b/i;
+
+const KNOWN_BRANDS = (() => {
+  const names = new Set(PARTS.flatMap((p) => p.common_brands));
+  for (const extra of ['NBC', 'ZKL', 'Koyo', 'NACHI', 'L&T', 'ABB', 'Schneider', 'Siemens', 'Lauritz Knudsen', 'Havells', 'C&S', 'Dunlop', 'Bando']) names.add(extra);
+  return [...names].map((name) => {
+    const short = name.replace(/\s*\(.*\)$/, '').replace(/ Electric$/, '');
+    const esc = short.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/&/g, '\\s*&\\s*');
+    return { name: short, re: new RegExp(`(^|[^a-z])${esc.toLowerCase()}([^a-z]|$)`, 'i') };
+  });
+})();
+
+const norm = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+const round2 = (n) => Math.round(n * 100) / 100;
+const isDealer = (l) => l.speaker !== 'agent';
+
+/** Hours from `now` until the given IST wall-clock time, `dayOffset` days ahead. */
+function hoursUntilIst(now, hour, dayOffset = 0) {
+  const ist = new Date(now.getTime() + IST_OFFSET_MIN * 60000);
+  const targetUtc = Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate() + dayOffset, hour) - IST_OFFSET_MIN * 60000;
+  return (targetUtc - now.getTime()) / 3600000;
+}
+
+const NAMED_ETAS = [
+  { re: /\bkal\s+subah\b/, hour: 10, day: 1 },
+  { re: /\bkal\s+(shaam|sham)\b/, hour: 18, day: 1 },
+  { re: /\bkal\s+dopahar\b/, hour: 14, day: 1 },
+  { re: /\bparso\b/, fixed: 48 },
+  { re: /\b(aaj\s+)?(shaam|sham)\s+(tak|ko|se pehle)\b|\baaj\s+(shaam|sham)\b/, hour: 18, day: 0 },
+  { re: /\bdopahar\s+(tak|ko)\b/, hour: 14, day: 0 },
+  { re: /\braat\s+(tak|ko)\b/, hour: 21, day: 0 },
+  { re: /\bkal\b/, fixed: 24, confidence: 0.7 },
+  { re: /\b(abhi|turant|tatkal|fauran)\s+(bhej|de|mil|aa|nikal)/, fixed: 0.5, confidence: 0.75 },
+  { re: /\b(thodi der|jaldi)\b/, fixed: 1, confidence: 0.5 },
+];
+const ETA_EVASION = /pakka nahi|nahi bata sakt|pata nahi|confirm nahi|bata dunga|bata denge|abhi nahi bata/;
+
+const IN_STOCK_NO = /(nahi hai|nahin hai|nahi he|khatam|stock (me|mein|main) nahi|out of stock|nahi milega|nahi milegi|available nahi|nahi hoga|maal nahi)/;
+const IN_STOCK_YES = /(available|mil jayega|mil jaega|mil jaayega|milega|ho jayega|ho jaega|de denge|de dunga|stock (me|mein|main) hai|rakha hai|ready hai)/;
+const SPEC_ALT = /(exact (model|number|part)? ?nahi|dusra (type|model|brand)|similar|equivalent|alternate|alternative|compatible|replacement|open hai)/;
+
+const PAYMENT = [
+  [/\bcash\b|\bnakad\b/, 'cash'],
+  [/\bupi\b|gpay|phonepe|paytm/, 'UPI'],
+  [/\badvance\b|pehle payment/, 'advance payment'],
+  [/\bcredit\b|udhaar|udhar/, 'credit'],
+];
+
+/** Classify every number in a line as price / qty / eta. */
+function classify(text, partDigits) {
+  const tokens = tokenize(text);
+  const hasPriceCue = tokens.some((t) => PRICE_CUES.has(t));
+  const nextAfter = (end) => {
+    let k = end;
+    while (k < tokens.length && FILLERS.has(tokens[k])) k++;
+    return tokens[k];
+  };
+  const out = [];
+  for (const n of findNumbers(tokens)) {
+    const next = nextAfter(n.end);
+    const prev = tokens[n.start - 1];
+    const raw = tokens.slice(n.start, n.end).join(' ');
+    if (n.hasDigit && n.end - n.start === 1 && partDigits.has(raw.replace(/,/g, ''))) continue;
+    if (n.hasDigit && raw.replace(/\D/g, '').length >= 7) continue; // phone numbers etc.
+    if (next === 'percent') continue;
+
+    const wordsOnly = !n.hasDigit && !n.hasMult;
+    if (next in TIME_UNITS) {
+      out.push({ kind: 'eta', value: n.value * TIME_UNITS[next], range: n.range, at: n.start });
+    } else if (next === 'baje') {
+      out.push({ kind: 'clock', value: n.value, at: n.start });
+    } else if (QTY_WORDS.has(next)) {
+      out.push({ kind: 'qty', value: n.value, at: n.start });
+    } else if (PRICE_AFTER.has(next) || PRICE_BEFORE.has(prev)) {
+      out.push({ kind: 'price', value: n.value, explicit: true, at: n.start });
+    } else if (!wordsOnly && n.value >= 20 && hasPriceCue) {
+      out.push({ kind: 'price', value: n.value, explicit: false, at: n.start });
+    }
+  }
+  return { tokens, items: out };
+}
+
+function gstInLine(lower) {
+  if (!/\b(gst|tax|taxes)\b/.test(lower)) {
+    return /\b(all inclusive|sab mila ke|sab milake)\b/.test(lower) ? { value: true, confidence: 0.75 } : null;
+  }
+  const excl = /(alag|extra|exclusive|excluding|\bexcl\b|\bplus\b|\+\s*gst|upar se|separate|lagega alag)/.test(lower);
+  const incl = /(ke saath|ke sath|\bsaath\b|\bsath\b|including|inclusive|\bincl\b|mila ke|milake|mila kar|milakar|shamil|sahit|included|all in|laga ke|lagake)/.test(lower);
+  if (excl && !incl) return { value: false, confidence: 0.9 };
+  if (incl && !excl) return { value: true, confidence: 0.9 };
+  return null; // "GST ke saath ya alag?" or no qualifier
+}
+
+/**
+ * @returns {null | {
+ *   in_stock, qty, unit_price, gst_included, eta_hours, brand, spec_match,
+ *   conditions, confidence, needs_verify,
+ *   evidence: { fields: Record<string,{value,confidence,snippet}>, verify: {field,value,confidence,snippet}[] }
+ * }}
+ */
+export function extractQuote(lines, request = {}, { now = new Date() } = {}) {
+  const turns = (lines ?? []).filter((l) => l && typeof l.text === 'string' && l.text.trim());
+  if (!turns.some(isDealer)) return null;
+
+  const partDigits = new Set((String(request.part_no ?? '').match(/\d+/g) ?? []));
+  const partNorm = norm(request.part_no);
+  const variant = (/[-\s]([a-z0-9]+)$/i.exec(String(request.part_no ?? '').trim())?.[1] ?? '').toLowerCase();
+  const parsed = turns.map((l) => ({ ...l, lower: l.text.toLowerCase(), ...classify(l.text, partDigits) }));
+
+  const field = (value = null, confidence = 0, snippet = null) => ({ value, confidence, snippet });
+  const f = {
+    in_stock: field(), qty: field(), unit_price: field(), gst_included: field(),
+    eta_hours: field(), brand: field(), spec_match: field(),
+  };
+  const notes = [];
+  const prices = []; // { value, explicit, confirmed, corrected, snippet }
+  let etaEvasion = null;
+  let specMismatchSnippet = null;
+
+  parsed.forEach((line, i) => {
+    const prevLine = parsed[i - 1];
+    const nextLine = parsed[i + 1];
+
+    if (!isDealer(line)) {
+      // Agent echo + dealer affirmation counts as the dealer confirming it.
+      if (nextLine && isDealer(nextLine) && AFFIRM.test(nextLine.text)) {
+        const echoed = line.items.filter((x) => x.kind === 'price').at(-1);
+        const dealerPrices = nextLine.items.filter((x) => x.kind === 'price').map((x) => x.value);
+        if (echoed && dealerPrices.every((v) => v === echoed.value)) {
+          prices.push({ value: echoed.value, explicit: true, confirmed: true, snippet: `${line.text} → ${nextLine.text}` });
+        }
+        const g = gstInLine(line.lower);
+        if (g && !gstInLine(nextLine.lower)) f.gst_included = field(g.value, 0.85, `${line.text} → ${nextLine.text}`);
+      }
+      return;
+    }
+
+    // --- stock
+    if (IN_STOCK_NO.test(line.lower)) f.in_stock = field(false, 0.9, line.text);
+    else if (IN_STOCK_YES.test(line.lower) || (AFFIRM.test(line.text) && /\bhai\b/.test(line.lower))) f.in_stock = field(true, 0.9, line.text);
+    else if (SPEC_ALT.test(line.lower) && /\bhai\b/.test(line.lower)) f.in_stock = field(true, 0.8, line.text);
+
+    // --- spec
+    const variantRejected = variant && new RegExp(`\\b${variant}\\s+(nahi|nahin|nai)\\b`).test(line.lower);
+    if (variantRejected || SPEC_ALT.test(line.lower)) {
+      f.spec_match = field(false, 0.85, line.text);
+      specMismatchSnippet = line.text;
+    } else if (partNorm && norm(line.text).includes(partNorm) && f.spec_match.value !== false) {
+      f.spec_match = field(true, 0.9, line.text);
+    }
+
+    // --- brand (last mention wins)
+    for (const b of KNOWN_BRANDS) if (b.re.test(line.lower)) f.brand = field(b.name, 0.9, line.text);
+
+    // --- numbers
+    const linePrices = line.items.filter((x) => x.kind === 'price');
+    linePrices.forEach((p, k) => {
+      const between = k > 0 ? line.tokens.slice(linePrices[k - 1].at, p.at).join(' ') : '';
+      const corrected = k > 0 && CORRECTION.test(between);
+      const echoedBefore = prevLine && !isDealer(prevLine) && prevLine.items.some((x) => x.kind === 'price' && x.value === p.value);
+      prices.push({ value: p.value, explicit: p.explicit, confirmed: Boolean(echoedBefore), corrected, snippet: line.text });
+    });
+    const qty = line.items.filter((x) => x.kind === 'qty').at(-1);
+    if (qty) f.qty = field(qty.value, 0.9, line.text);
+
+    const eta = line.items.filter((x) => x.kind === 'eta').at(-1);
+    const clock = line.items.filter((x) => x.kind === 'clock').at(-1);
+    if (eta) {
+      f.eta_hours = field(round2(eta.value), eta.range ? 0.75 : 0.85, line.text);
+    } else if (clock) {
+      let h = clock.value <= 7 ? clock.value + 12 : clock.value;
+      const day = /\bkal\b/.test(line.lower) ? 1 : 0;
+      let hrs = hoursUntilIst(now, h, day);
+      if (hrs <= 0) hrs = hoursUntilIst(now, h, day + 1);
+      f.eta_hours = field(round2(hrs), 0.75, line.text);
+    } else {
+      const named = NAMED_ETAS.find((e) => e.re.test(line.lower));
+      if (named) {
+        let hrs;
+        let conf = named.confidence ?? 0.8;
+        if (named.fixed != null) hrs = named.fixed;
+        else {
+          hrs = hoursUntilIst(now, named.hour, named.day);
+          if (hrs <= 0) { hrs = 0.5; conf = 0.5; } // "shaam tak" said after the evening
+        }
+        f.eta_hours = field(round2(Math.max(hrs, 0)), conf, line.text);
+      } else if (ETA_EVASION.test(line.lower)) {
+        etaEvasion = line.text;
+      }
+    }
+
+    // --- GST
+    const g = gstInLine(line.lower);
+    if (g) f.gst_included = field(g.value, g.confidence, line.text);
+  });
+
+  // --- price: the last stated/confirmed price wins
+  if (prices.length) {
+    const last = prices.at(-1);
+    const distinct = new Set(prices.map((p) => p.value));
+    const confirmed = last.confirmed || prices.slice(0, -1).some((p) => p.value === last.value);
+    let conf = last.confirmed ? 0.95 : last.explicit ? 0.85 : 0.75;
+    if (distinct.size > 1) {
+      const explained = prices.some((p) => p.corrected) || confirmed;
+      conf -= explained ? 0.15 : 0.3;
+      const firstOther = prices.find((p) => p.value !== last.value);
+      notes.push(`Price revised mid-call: ${firstOther.value} → ${last.value}`);
+    }
+    f.unit_price = field(last.value, round2(conf), last.snippet);
+  }
+
+  // --- defaults implied by the conversation
+  const answerTo = (re) => {
+    const k = parsed.findIndex((l, idx) => !isDealer(l) && re.test(l.lower) && parsed[idx + 1] && isDealer(parsed[idx + 1]));
+    return k >= 0 ? parsed[k + 1].text : null;
+  };
+  if (f.in_stock.value === false) {
+    if (f.qty.value == null) f.qty = field(0, f.in_stock.confidence, f.in_stock.snippet);
+  } else if (f.in_stock.value === true) {
+    if (f.qty.value == null && request.qty) f.qty = field(request.qty, 0.7, f.in_stock.snippet); // dealer said yes to "N piece chahiye"
+    if (f.spec_match.value == null) f.spec_match = field(true, 0.7, f.in_stock.snippet);
+    if (f.brand.value == null && request.brand) f.brand = field(request.brand, 0.65, null);
+  }
+  if (f.eta_hours.value == null) f.eta_hours.snippet = etaEvasion ?? answerTo(/\b(kab|delivery|time|kitni der)\b/);
+  if (f.unit_price.value == null) f.unit_price.snippet = answerTo(/\b(rate|price|kitna|kitne|daam|keemat)\b/);
+  if (f.gst_included.value == null) f.gst_included.snippet = answerTo(/\bgst\b/);
+
+  // --- conditions
+  const all = parsed.filter(isDealer).map((l) => l.lower).join(' ');
+  const pays = PAYMENT.filter(([re]) => re.test(all)).map(([, label]) => label);
+  if (pays.length) notes.unshift(`Payment: ${pays.join(' or ')}${/delivery pe|delivery par|on delivery/.test(all) ? ' on delivery' : ''}`);
+  if (f.spec_match.value === false && specMismatchSnippet) notes.push(`Offered a different spec: "${specMismatchSnippet}"`);
+  if (f.in_stock.value === false) notes.push('Out of stock');
+  if (f.in_stock.value === true && f.eta_hours.value == null) notes.push('Delivery time not confirmed');
+  const moq = parsed.find((l) => isDealer(l) && /\b(minimum|kam se kam|moq)\b/.test(l.lower));
+  if (moq) notes.push(`Minimum order: "${moq.text}"`);
+
+  // --- which fields matter for this quote
+  const relevant =
+    f.in_stock.value === true ? Object.keys(f)
+      : f.in_stock.value === false ? ['in_stock', ...(f.eta_hours.value != null ? ['eta_hours'] : [])]
+        : ['in_stock'];
+  const verify = relevant
+    .filter((k) => f[k].confidence < VERIFY_THRESHOLD)
+    .map((k) => ({ field: k, value: f[k].value, confidence: f[k].confidence, snippet: f[k].snippet }));
+  const confidence = round2(Math.min(...relevant.map((k) => f[k].confidence)));
+
+  return {
+    in_stock: f.in_stock.value,
+    qty: f.qty.value,
+    unit_price: f.unit_price.value,
+    gst_included: f.gst_included.value,
+    eta_hours: f.eta_hours.value,
+    brand: f.brand.value,
+    spec_match: f.spec_match.value,
+    conditions: notes.length ? notes.join('; ') : null,
+    confidence,
+    needs_verify: verify.length > 0,
+    evidence: { fields: f, verify },
+  };
+}

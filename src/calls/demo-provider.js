@@ -25,7 +25,11 @@ export function splitBearingSpec(partNo) {
   return m ? { series: m[1], variant: m[2].toUpperCase() } : null;
 }
 
-/** Lines + ground-truth quote for one scenario. Pure, so it can be tested directly. */
+/**
+ * Lines + the facts a correct extractor should find (`expected`). Pure, so it can be tested.
+ * The provider itself never hands these to the app: the hub runs extractQuote on the
+ * transcript, exactly as it does for live calls.
+ */
 export function buildScript(scenario, request) {
   const label = partLabel(request);
   const qty = request.qty ?? 1;
@@ -40,7 +44,7 @@ export function buildScript(scenario, request) {
 
   switch (scenario) {
     case 'no_answer':
-      return { lines: [], quote: null };
+      return { lines: [], expected: null };
 
     case 'in_stock':
       return {
@@ -53,9 +57,9 @@ export function buildScript(scenario, request) {
           D('Do ghante mein ladka bhej deta hoon. Payment cash ya UPI, delivery pe.'),
           A('Theek hai, main factory se confirm karke wapas call karti hoon. Dhanyavaad.'),
         ],
-        quote: {
+        expected: {
           ...base, in_stock: true, qty, unit_price: 385, gst_included: false, eta_hours: 2,
-          spec_match: true, conditions: 'Cash or UPI on delivery', confidence: 0.92, needs_verify: false,
+          spec_match: true,
         },
       };
 
@@ -68,9 +72,9 @@ export function buildScript(scenario, request) {
           D('Parso tak aayega, company se order kiya hai. Tab call karna.'),
           A('Theek hai, dhanyavaad.'),
         ],
-        quote: {
+        expected: {
           ...base, in_stock: false, qty: 0, eta_hours: 48,
-          spec_match: true, conditions: 'Out of stock; restock expected day after tomorrow', confidence: 0.85, needs_verify: false,
+          spec_match: true,
         },
       };
 
@@ -87,12 +91,8 @@ export function buildScript(scenario, request) {
           D('240 per piece, GST ke saath. Ek ghante mein mil jayega.'),
           A('Theek hai, dhanyavaad.'),
         ],
-        quote: {
+        expected: {
           ...base, in_stock: true, qty, unit_price: 240, gst_included: true, eta_hours: 1, spec_match: false,
-          conditions: spec
-            ? `Offered ${spec.series} open (no seals), not ${spec.variant}`
-            : 'Offered a similar part, not the exact spec',
-          confidence: 0.8, needs_verify: true,
         },
       };
     }
@@ -108,9 +108,8 @@ export function buildScript(scenario, request) {
           D('Haan, 700 GST mila ke. Chaar ghante mein bhej dunga.'),
           A('Theek hai, dhanyavaad.'),
         ],
-        quote: {
+        expected: {
           ...base, in_stock: true, qty, unit_price: 700, gst_included: true, eta_hours: 4, spec_match: true,
-          conditions: 'Price revised mid-call from 650 to 700 (new rate this week)', confidence: 0.7, needs_verify: true,
         },
       };
 
@@ -123,9 +122,8 @@ export function buildScript(scenario, request) {
           D('Abhi pakka nahi bata sakta, ladka bahar gaya hai. Aayega toh bata dunga.'),
           A('Theek hai, jaldi bata dijiye. Dhanyavaad.'),
         ],
-        quote: {
+        expected: {
           ...base, in_stock: true, qty, unit_price: 410, gst_included: false, eta_hours: null, spec_match: true,
-          conditions: 'Delivery time not confirmed', confidence: 0.6, needs_verify: true,
         },
       };
 
@@ -136,16 +134,16 @@ export function buildScript(scenario, request) {
 
 /**
  * Timeline for one simulated call. Total length is random in [minDelayMs, maxDelayMs].
- * @returns {{scenario:string, totalMs:number, quote:object|null, steps:{atMs:number,type:string,data:object}[]}}
+ * @returns {{scenario:string, totalMs:number, expected:object|null, steps:{atMs:number,type:string,data:object}[]}}
  */
 export function planCall(scenario, request, { rng = Math.random, minDelayMs = 3000, maxDelayMs = 12000 } = {}) {
   const totalMs = Math.round(minDelayMs + rng() * (maxDelayMs - minDelayMs));
-  const { lines, quote } = buildScript(scenario, request);
+  const { lines, expected } = buildScript(scenario, request);
   const steps = [{ atMs: Math.round(totalMs * 0.1), type: 'ringing', data: {} }];
 
   if (scenario === 'no_answer') {
     steps.push({ atMs: totalMs, type: 'ended', data: { outcome: 'no_answer', reason: 'No answer', quote: null } });
-    return { scenario, totalMs, quote, steps };
+    return { scenario, totalMs, expected, steps };
   }
 
   steps.push({ atMs: Math.round(totalMs * 0.25), type: 'answered', data: {} });
@@ -155,8 +153,8 @@ export function planCall(scenario, request, { rng = Math.random, minDelayMs = 30
     const atMs = Math.round(start + (span * i) / Math.max(1, lines.length - 1));
     steps.push({ atMs, type: 'transcript', data: { ...line } });
   });
-  steps.push({ atMs: totalMs, type: 'ended', data: { outcome: 'completed', reason: null, quote: { ...quote, source: 'simulated' } } });
-  return { scenario, totalMs, quote, steps };
+  steps.push({ atMs: totalMs, type: 'ended', data: { outcome: 'completed', reason: null, quote: null } });
+  return { scenario, totalMs, expected, steps };
 }
 
 export class DemoProvider extends CallProvider {
