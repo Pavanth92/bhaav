@@ -24,7 +24,7 @@ const state = {
   mode: null,          // 'simulated' | 'live'
   draft: null,         // parsed request before calling
   requestId: null,
-  dealers: new Map(),  // callId -> dealer card state (quote calls only)
+  dealers: new Map(),  // dealerId -> dealer card state (quote / follow-up calls)
   ranking: null,
   order: null,
   confirming: null,
@@ -242,34 +242,46 @@ function openStream(id) {
   const on = (type, fn) => src.addEventListener(type, (e) => fn(JSON.parse(e.data)));
 
   on('calls', (d) => {
-    for (const c of d.calls) state.dealers.set(c.callId, { ...c, state: 'queued', lines: [], quote: null });
+    for (const c of d.calls) state.dealers.set(c.dealerId, { ...c, state: 'queued', lines: [], quote: null, mode: c.mode });
     renderDealers();
   });
   on('snapshot', (d) => {
-    for (const c of d.calls) {
-      if (!state.dealers.has(c.call_id)) {
-        state.dealers.set(c.call_id, { callId: c.call_id, dealerId: c.dealer_id, dealerName: c.dealer_name, area: c.area, state: c.status === 'completed' ? 'quoted' : c.status, lines: [], quote: null });
-      }
+    // After a server restart: rebuild cards from the last call per dealer, plus the ranking.
+    for (const c of d.calls.filter((x) => x.purpose !== 'confirm')) {
+      const quote = d.ranking?.ranked?.find((q) => q.dealer_id === c.dealer_id) ?? null;
+      state.dealers.set(c.dealer_id, {
+        callId: c.call_id, dealerId: c.dealer_id, dealerName: c.dealer_name, area: c.area, mode: c.mode,
+        state: quote ? 'quoted' : c.status === 'completed' ? 'talked' : c.status, lines: [], quote,
+      });
     }
     renderDealers();
+    if (d.ranking?.ranked?.length) { state.ranking = d.ranking; renderRanking(); }
   });
+  on('fallback', (d) => showBanner(`Live calling failed (${d.reason}). Showing simulated calls instead. Their quotes are not real.`));
   const forQuoteCall = (fn) => (d) => (d.purpose === 'confirm' ? onConfirmEvent(d) : fn(d));
-  on('ringing', forQuoteCall((d) => patchDealer(d.callId, { state: 'ringing' })));
-  on('answered', forQuoteCall((d) => patchDealer(d.callId, { state: 'talking' })));
+  on('ringing', forQuoteCall((d) => patchDealer(d, { state: 'ringing' })));
+  on('answered', forQuoteCall((d) => patchDealer(d, { state: 'talking' })));
   on('transcript', forQuoteCall((d) => {
-    const c = state.dealers.get(d.callId);
+    const c = state.dealers.get(d.dealerId);
     if (!c) return;
     c.lines.push({ speaker: d.speaker, text: d.text });
-    patchDealer(d.callId, { state: 'talking' });
+    patchDealer(d, { state: 'talking' });
   }));
   on('ended', (d) => {
     if (d.purpose === 'confirm') return onConfirmEvent({ ...d, ended: true });
-    patchDealer(d.callId, {
+    patchDealer(d, {
       state: d.outcome === 'completed' ? (d.quote ? 'quoted' : 'talked') : d.outcome,
-      quote: d.quote,
+      quote: d.quote ?? state.dealers.get(d.dealerId)?.quote ?? null,
       reason: d.reason,
+      note: d.retrying ? `No answer. Trying again in ${d.retryInSeconds} s.` : null,
+      busy: Boolean(d.retrying),
     });
   });
+  on('retry', (d) => patchDealer(d, { state: 'queued', lines: [], note: 'Calling again (2nd try)', busy: true }));
+  on('asking_again', (d) => patchDealer(d, {
+    state: 'queued', lines: [], busy: true,
+    note: d.fields?.length ? `Asking again about ${d.fields.map((f) => FIELD_LABEL[f] || f).join(', ')}` : 'Calling again',
+  }));
   on('ranking', (d) => { state.ranking = d; renderRanking(); });
   on('done', () => {
     $('#call-btn').textContent = 'Dealers called';
@@ -281,10 +293,13 @@ function openStream(id) {
   src.onerror = () => { /* EventSource reconnects on its own and the server replays history. */ };
 }
 
-function patchDealer(callId, patch) {
-  const c = state.dealers.get(callId);
+function patchDealer(d, patch) {
+  const c = state.dealers.get(d.dealerId);
   if (!c) return;
-  Object.assign(c, patch);
+  if (!('busy' in patch)) patch.busy = ['queued', 'ringing', 'talking'].includes(patch.state);
+  // Keep "Calling again…" notes while it rings; drop them once the dealer answers.
+  if (!('note' in patch)) patch.note = ['queued', 'ringing'].includes(patch.state) ? c.note : null;
+  Object.assign(c, patch, { callId: d.callId ?? c.callId, mode: d.mode ?? c.mode });
   renderDealer(c);
   const talking = [...state.dealers.values()].filter((x) => ['queued', 'ringing', 'talking'].includes(x.state)).length;
   if (talking) $('#results-sub').textContent = `${talking} call${talking === 1 ? '' : 's'} in progress`;
@@ -307,7 +322,7 @@ function renderDealers() {
 }
 
 function renderDealer(c) {
-  const old = document.getElementById(`call-${c.callId}`);
+  const old = document.getElementById(`dealer-${c.dealerId}`);
   const node = dealerNode(c);
   if (old) old.replaceWith(node); else $('#dealers').append(node);
 }
@@ -318,7 +333,7 @@ function dealerNode(c) {
   const lastLine = c.lines.at(-1);
   const verify = q?.evidence?.verify ?? [];
 
-  return el('li', { id: `call-${c.callId}`, class: `dealer${mismatch ? ' mismatch' : ''}`, dataset: { state: c.state } },
+  return el('li', { id: `dealer-${c.dealerId}`, class: `dealer${mismatch ? ' mismatch' : ''}`, dataset: { state: c.state } },
     el('div', { class: 'dealer-top' },
       el('div', {},
         el('div', { class: 'dealer-name' }, c.dealerName),
@@ -335,14 +350,39 @@ function dealerNode(c) {
       ? el('ul', { class: 'flags', 'aria-label': 'Needs checking' },
           verify.map((v) => el('li', { class: 'flag' }, `Check ${FIELD_LABEL[v.field] || v.field}`, v.snippet ? ': ' : '', v.snippet ? el('q', {}, v.snippet) : null)))
       : null,
-    c.state === 'no_answer' ? el('p', { class: 'muted' }, 'Didn’t pick up.') : null,
+    c.note ? el('p', { class: 'muted' }, c.note) : null,
+    c.state === 'no_answer' && !c.note ? el('p', { class: 'muted' }, 'Didn’t pick up, twice.') : null,
     c.state === 'failed' ? el('p', { class: 'muted' }, c.reason || 'The call could not be placed.') : null,
+    canAskAgain(c) ? el('button', { type: 'button', class: 'btn btn-small', onclick: () => askAgain(c) }, 'Ask again') : null,
     c.lines.length && c.state !== 'talking'
       ? el('details', {}, el('summary', {}, 'Call transcript'),
           el('ol', { class: 'transcript' }, c.lines.map((l) => el('li', {}, el('span', { class: 'who' }, l.speaker === 'agent' ? 'Bhaav: ' : 'Dealer: '), l.text))))
       : null,
-    state.mode === 'simulated' ? el('span', { class: 'tag-sim' }, 'Simulated') : null,
+    (c.mode ?? state.mode) === 'simulated' ? el('span', { class: 'tag-sim' }, 'Simulated') : null,
   );
+}
+
+function canAskAgain(c) {
+  if (state.order || state.confirming || c.busy || !state.requestId) return false;
+  if (['no_answer', 'failed', 'talked'].includes(c.state)) return true;
+  const q = c.quote;
+  return Boolean(q && (q.needs_verify || q.in_stock !== true || q.unit_price == null || q.eta_hours == null || q.gst_included == null));
+}
+
+async function askAgain(c) {
+  try {
+    await api(`/api/requests/${state.requestId}/dealers/${c.dealerId}/ask-again`, {});
+    patchDealer(c, { state: 'queued', busy: true, note: 'Calling again' });
+  } catch (err) {
+    patchDealer(c, { note: err.message });
+  }
+}
+
+function showBanner(text) {
+  const b = $('#banner');
+  b.textContent = text;
+  b.hidden = false;
+  setMode('simulated');
 }
 
 function specNote(q) {
@@ -429,6 +469,7 @@ async function approve(body) {
     state.micMode = 'off';
     renderOrder();
     renderRanking();
+    renderDealers();
     $('#order').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   } catch (err) {
     setStatus(err.body?.options ? `${err.message} Options: ${err.body.options.map(shortName).join(', ')}.` : err.message);

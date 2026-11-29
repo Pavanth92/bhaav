@@ -11,7 +11,7 @@ const db = openDb(':memory:');
 
 before(async () => {
   const provider = new DemoProvider({ timeScale: 0.001 });
-  const app = createApp({ db, config: loadConfig({}), provider });
+  const app = createApp({ db, config: { ...loadConfig({}), retryDelayMs: 5 }, provider });
   await new Promise((resolve) => { server = app.listen(0, resolve); });
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -32,7 +32,7 @@ test('GET / serves the main screen', async () => {
 });
 
 test('config defaults: no env means demo on port 3000', () => {
-  assert.deepEqual(loadConfig({}), { port: 3000, mode: 'demo', requested: 'demo', missing: [], bolnaWebhookToken: null, buyerArea: 'Peenya, Bengaluru' });
+  assert.deepEqual(loadConfig({}), { port: 3000, mode: 'demo', requested: 'demo', missing: [], bolnaWebhookToken: null, buyerArea: 'Peenya, Bengaluru', callTimeoutMs: 90000, retryDelayMs: null });
 });
 
 test('MODE=live with missing keys falls back to demo and lists them', () => {
@@ -94,8 +94,10 @@ test('POST /api/requests then SSE streams simulated calls to the end', async () 
   const events = await readStream(`${base}${stream}`);
   const calls = events.find((e) => e.type === 'calls').data.calls;
   assert.ok(calls.length >= 4 && calls.length <= 6);
-  const ended = events.filter((e) => e.type === 'ended');
-  assert.equal(ended.length, calls.length);
+  const ended = events.filter((e) => e.type === 'ended' && !e.data.retrying);
+  assert.equal(ended.length, calls.length, 'one final result per dealer');
+  const retries = events.filter((e) => e.type === 'retry');
+  assert.equal(retries.length, events.filter((e) => e.type === 'ended' && e.data.retrying).length, 'every no-answer is retried once');
   assert.ok(events.every((e) => e.data.mode === 'simulated'));
   assert.ok(events.some((e) => e.type === 'transcript'));
   assert.equal(events.at(-1).type, 'done');
@@ -106,7 +108,7 @@ test('POST /api/requests then SSE streams simulated calls to the end', async () 
 
   // Persisted
   const rows = db.prepare('SELECT status, mode, transcript FROM calls WHERE request_id = ?').all(id);
-  assert.equal(rows.length, calls.length);
+  assert.equal(rows.length, calls.length + retries.length);
   assert.ok(rows.every((r) => ['completed', 'no_answer'].includes(r.status) && r.mode === 'simulated'));
   assert.ok(db.prepare('SELECT COUNT(*) AS n FROM quotes q JOIN calls c ON c.id = q.call_id WHERE c.request_id = ?').get(id).n >= 1);
 

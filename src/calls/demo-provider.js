@@ -142,6 +142,32 @@ export function buildScript(scenario, request) {
       };
     }
 
+    case 'followup': {
+      // "Ask again": request.followup = { fields: [...], prev: quote }. The dealer answers each gap.
+      const { fields = [], prev = {} } = request.followup ?? {};
+      const asks = [];
+      const answers = [];
+      if (fields.includes('in_stock')) {
+        // Stay consistent with the first call: an out-of-stock dealer is still out of stock.
+        asks.push('stock aaya kya');
+        answers.push(prev.in_stock === false ? 'abhi bhi nahi hai, parso tak aayega' : 'haan ji, stock mein rakha hai');
+      }
+      if (fields.includes('unit_price')) { asks.push('rate final kya hai'); answers.push(`rate ${prev.unit_price ?? 400} rupaye hi rahega`); }
+      if (fields.includes('gst_included')) { asks.push('GST ke saath hai ya alag'); answers.push(prev.gst_included === true ? 'GST ke saath' : 'GST alag lagega'); }
+      if (fields.includes('eta_hours')) { asks.push('delivery kab tak hogi'); answers.push('teen ghante mein pahuncha dunga'); }
+      if (fields.includes('brand')) { asks.push('brand kaunsa hai'); answers.push(`${request.brand ?? prev.brand ?? 'SKF'} ka hai`); }
+      if (fields.includes('qty')) { asks.push(`${qw} piece ho jayenge`); answers.push(`${qw} piece ho jayenge`); }
+      if (!asks.length) { asks.push('sab pakka hai na'); answers.push('ji, jo bataya wahi'); }
+      return {
+        lines: [
+          A(`Namaste ji, Bhaav se dobara. ${label} ke baare mein: ${asks.join(', ')}?`),
+          D(`Ji, ${answers.join(', ')}.`),
+          A('Theek hai, dhanyavaad.'),
+        ],
+        expected: null,
+      };
+    }
+
     default:
       throw new Error(`Unknown demo scenario: ${scenario}`);
   }
@@ -175,7 +201,7 @@ export function planCall(scenario, request, { rng = Math.random, minDelayMs = 30
 export class DemoProvider extends CallProvider {
   #rng;
   #opts;
-  #timers = new Set();
+  #timers = new Map(); // callId -> Set<timeout>
   #assignments = new Map(); // dealer.id -> scenario
 
   /**
@@ -219,24 +245,33 @@ export class DemoProvider extends CallProvider {
 
   async startCall(dealer, request) {
     const callId = `sim_${randomUUID()}`;
-    const scenario = request.purpose === 'confirm' ? 'confirm' : this.scenarioFor(dealer);
+    const scenario = request.purpose === 'confirm' || request.purpose === 'followup' ? request.purpose : this.scenarioFor(dealer);
     const plan = planCall(scenario, request, {
       rng: this.#rng,
       minDelayMs: this.#opts.minDelayMs,
       maxDelayMs: this.#opts.maxDelayMs,
     });
+    const timers = new Set();
+    this.#timers.set(callId, timers);
     for (const step of plan.steps) {
       const t = setTimeout(() => {
-        this.#timers.delete(t);
+        timers.delete(t);
+        if (step.type === 'ended') this.#timers.delete(callId);
         this.emit(step.type, { callId, at: nowIso(), ...step.data, ...(step.type === 'ended' ? { raw: null } : {}) });
       }, step.atMs * this.#opts.timeScale);
-      this.#timers.add(t);
+      timers.add(t);
     }
     return callId;
   }
 
+  /** Stop one call's remaining events (used when the hub times a call out). */
+  cancel(callId) {
+    for (const t of this.#timers.get(callId) ?? []) clearTimeout(t);
+    this.#timers.delete(callId);
+  }
+
   close() {
-    for (const t of this.#timers) clearTimeout(t);
+    for (const set of this.#timers.values()) for (const t of set) clearTimeout(t);
     this.#timers.clear();
   }
 }

@@ -233,11 +233,36 @@ export function extractQuote(lines, request = {}, { now = new Date() } = {}) {
     f.unit_price = field(last.value, round2(conf), last.snippet);
   }
 
-  // --- defaults implied by the conversation
+  // --- snippets for fields the dealer dodged
   const answerTo = (re) => {
     const k = parsed.findIndex((l, idx) => !isDealer(l) && re.test(l.lower) && parsed[idx + 1] && isDealer(parsed[idx + 1]));
     return k >= 0 ? parsed[k + 1].text : null;
   };
+  if (f.eta_hours.value == null) f.eta_hours.snippet = etaEvasion ?? answerTo(/\b(kab|delivery|time|kitni der)\b/);
+  if (f.unit_price.value == null) f.unit_price.snippet = answerTo(/\b(rate|price|kitna|kitne|daam|keemat)\b/);
+  if (f.gst_included.value == null) f.gst_included.snippet = answerTo(/\bgst\b/);
+
+  // --- conditions said on the call
+  const all = parsed.filter(isDealer).map((l) => l.lower).join(' ');
+  const pays = PAYMENT.filter(([re]) => re.test(all)).map(([, label]) => label);
+  if (pays.length) notes.unshift(`Payment: ${pays.join(' or ')}${/delivery pe|delivery par|on delivery/.test(all) ? ' on delivery' : ''}`);
+  if (specMismatchSnippet) notes.push(`Offered a different spec: "${specMismatchSnippet}"`);
+  const moq = parsed.find((l) => isDealer(l) && /\b(minimum|kam se kam|moq)\b/.test(l.lower));
+  if (moq) notes.push(`Minimum order: "${moq.text}"`);
+
+  return finalizeQuote(f, notes, request);
+}
+
+const FACT_FIELDS = ['in_stock', 'qty', 'unit_price', 'gst_included', 'eta_hours', 'brand', 'spec_match'];
+
+/**
+ * Fill implied defaults, add derived notes, and decide what needs verifying.
+ * Shared by extractQuote and mergeQuotes so both apply the same rules.
+ */
+export function finalizeQuote(fields, notes, request = {}) {
+  const f = Object.fromEntries(FACT_FIELDS.map((k) => [k, { value: null, confidence: 0, snippet: null, ...fields[k] }]));
+  const field = (value, confidence, snippet) => ({ value, confidence, snippet });
+
   if (f.in_stock.value === false) {
     if (f.qty.value == null) f.qty = field(0, f.in_stock.confidence, f.in_stock.snippet);
   } else if (f.in_stock.value === true) {
@@ -245,23 +270,14 @@ export function extractQuote(lines, request = {}, { now = new Date() } = {}) {
     if (f.spec_match.value == null) f.spec_match = field(true, 0.7, f.in_stock.snippet);
     if (f.brand.value == null && request.brand) f.brand = field(request.brand, 0.65, null);
   }
-  if (f.eta_hours.value == null) f.eta_hours.snippet = etaEvasion ?? answerTo(/\b(kab|delivery|time|kitni der)\b/);
-  if (f.unit_price.value == null) f.unit_price.snippet = answerTo(/\b(rate|price|kitna|kitne|daam|keemat)\b/);
-  if (f.gst_included.value == null) f.gst_included.snippet = answerTo(/\bgst\b/);
 
-  // --- conditions
-  const all = parsed.filter(isDealer).map((l) => l.lower).join(' ');
-  const pays = PAYMENT.filter(([re]) => re.test(all)).map(([, label]) => label);
-  if (pays.length) notes.unshift(`Payment: ${pays.join(' or ')}${/delivery pe|delivery par|on delivery/.test(all) ? ' on delivery' : ''}`);
-  if (f.spec_match.value === false && specMismatchSnippet) notes.push(`Offered a different spec: "${specMismatchSnippet}"`);
-  if (f.in_stock.value === false) notes.push('Out of stock');
-  if (f.in_stock.value === true && f.eta_hours.value == null) notes.push('Delivery time not confirmed');
-  const moq = parsed.find((l) => isDealer(l) && /\b(minimum|kam se kam|moq)\b/.test(l.lower));
-  if (moq) notes.push(`Minimum order: "${moq.text}"`);
+  const base = notes.filter((n) => !(n.startsWith('Offered a different spec') && f.spec_match.value !== false));
+  const derived = [];
+  if (f.in_stock.value === false) derived.push('Out of stock');
+  if (f.in_stock.value === true && f.eta_hours.value == null) derived.push('Delivery time not confirmed');
 
-  // --- which fields matter for this quote
   // Brand only matters if the buyer asked for one or the dealer named one.
-  const inStockFields = Object.keys(f).filter((k) => k !== 'brand' || request.brand || f.brand.value != null);
+  const inStockFields = FACT_FIELDS.filter((k) => k !== 'brand' || request.brand || f.brand.value != null);
   const relevant =
     f.in_stock.value === true ? inStockFields
       : f.in_stock.value === false ? ['in_stock', ...(f.eta_hours.value != null ? ['eta_hours'] : [])]
@@ -270,6 +286,7 @@ export function extractQuote(lines, request = {}, { now = new Date() } = {}) {
     .filter((k) => f[k].confidence < VERIFY_THRESHOLD)
     .map((k) => ({ field: k, value: f[k].value, confidence: f[k].confidence, snippet: f[k].snippet }));
   const confidence = round2(Math.min(...relevant.map((k) => f[k].confidence)));
+  const allNotes = [...base, ...derived];
 
   return {
     in_stock: f.in_stock.value,
@@ -279,9 +296,28 @@ export function extractQuote(lines, request = {}, { now = new Date() } = {}) {
     eta_hours: f.eta_hours.value,
     brand: f.brand.value,
     spec_match: f.spec_match.value,
-    conditions: notes.length ? notes.join('; ') : null,
+    conditions: allNotes.length ? allNotes.join('; ') : null,
     confidence,
     needs_verify: verify.length > 0,
-    evidence: { fields: f, verify },
+    evidence: { fields: f, verify, notes: base },
   };
+}
+
+/**
+ * Merge a follow-up call's quote into the earlier one. For each field the follow-up wins when it
+ * has a value at least as confident as before; otherwise the earlier answer stands.
+ */
+export function mergeQuotes(prev, next, request = {}) {
+  if (!prev) return next;
+  if (!next) return prev;
+  const pf = prev.evidence?.fields ?? {};
+  const nf = next.evidence?.fields ?? {};
+  const fields = {};
+  for (const k of FACT_FIELDS) {
+    const p = pf[k] ?? { value: prev[k] ?? null, confidence: prev[k] == null ? 0 : prev.confidence ?? 0.7, snippet: null };
+    const n = nf[k] ?? { value: next[k] ?? null, confidence: 0, snippet: null };
+    fields[k] = n.value != null && (p.value == null || n.confidence >= p.confidence) ? n : p;
+  }
+  const notes = [...new Set([...(prev.evidence?.notes ?? []), ...(next.evidence?.notes ?? [])])];
+  return finalizeQuote(fields, notes, request);
 }

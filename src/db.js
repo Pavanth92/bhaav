@@ -81,6 +81,8 @@ CREATE INDEX IF NOT EXISTS idx_orders_request ON orders(request_id);
 const ADDED_COLUMNS = [
   ['calls', 'provider_call_id', 'TEXT'],
   ['quotes', 'evidence', 'TEXT'], // JSON: per-field {value, confidence, snippet} + verify list
+  ['calls', 'purpose', "TEXT NOT NULL DEFAULT 'quote'"], // quote | followup | confirm
+  ['calls', 'attempt', 'INTEGER NOT NULL DEFAULT 1'],
 ];
 
 /** Create tables if missing. Safe to run repeatedly. */

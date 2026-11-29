@@ -45,6 +45,10 @@ export class CallProvider extends EventEmitter {
     return dealers;
   }
 
+  /** Best-effort stop of one call (e.g. after a timeout). Optional. */
+  // eslint-disable-next-line no-unused-vars
+  cancel(callId) {}
+
   /** Stop timers / release resources. */
   close() {}
 }

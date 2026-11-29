@@ -259,3 +259,11 @@ textarea { resize: vertical; }
 }
 .btn-wa { background: #1f7a4d; border-color: #145234; color: #fff; }
 .order .note { font-size: 14px; color: var(--steel); }
+
+/* ---------- fallback banner / small buttons ---------- */
+.banner {
+  position: sticky; top: 53px; z-index: 4;
+  padding: 10px 16px; background: var(--flag); color: #fff; font-weight: 600;
+}
+@media (prefers-color-scheme: dark) { .banner { background: #7d2a1f; } }
+.btn-small { min-height: 40px; padding: 4px 14px; justify-self: start; font-size: 15px; }

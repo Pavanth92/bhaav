@@ -117,6 +117,10 @@ export class BolnaProvider extends CallProvider {
     return json.execution_id;
   }
 
+  // TODO(bolna): no stop/hang-up endpoint was among the documented pages we read, so a timed-out
+  // call is only abandoned on our side. https://www.bolna.ai/docs/api-reference/calls/make
+  cancel() {}
+
   /**
    * Handle one webhook delivery. Bolna sends the full execution payload on each status
    * change, several times per call with the same id, so this is idempotent.

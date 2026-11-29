@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { openDb } from './db.js';
 import { loadConfig } from './config.js';
-import { createProvider } from './calls/index.js';
+import { createProvider, DemoProvider } from './calls/index.js';
 import { BolnaProvider } from './calls/bolna-provider.js';
 import { CallHub } from './calls/hub.js';
 import { parseRequest } from './core/parseRequest.js';
@@ -13,18 +13,109 @@ import { matchDealer } from './core/matchDealer.js';
 const here = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = join(here, '..', 'public');
 
+// ---------------------------------------------------------------- validation helpers
+
+class BadRequest extends Error {
+  constructor(message, status = 400, extra = {}) {
+    super(message);
+    this.status = status;
+    this.extra = extra;
+  }
+}
+
 const safeEqual = (a, b) => {
   const x = Buffer.from(String(a));
   const y = Buffer.from(String(b));
   return x.length === y.length && timingSafeEqual(x, y);
 };
 
-const optStr = (v, max = 200) => (v == null || v === '' ? null : typeof v === 'string' && v.length <= max ? v.trim() : undefined);
+// Control characters other than tab/newline never belong in user text.
+const CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
 
-export function createApp({ db, config, provider = createProvider(config), hub = new CallHub({ db, provider }) }) {
+/** Positive 32-bit integer id from a path param or body field, else throws 400. */
+function idParam(value, name) {
+  const s = String(value ?? '');
+  if (!/^\d{1,10}$/.test(s)) throw new BadRequest(`${name} must be a positive integer`);
+  const n = Number(s);
+  if (n < 1 || n > 2147483647) throw new BadRequest(`${name} must be a positive integer`);
+  return n;
+}
+
+/** Optional trimmed string up to `max` chars; null when absent/empty. */
+function optText(body, key, max) {
+  const v = body[key];
+  if (v == null || v === '') return null;
+  if (typeof v !== 'string') throw new BadRequest(`${key} must be a string`);
+  const t = v.trim();
+  if (t.length > max) throw new BadRequest(`${key} must be at most ${max} characters`);
+  if (CONTROL.test(t)) throw new BadRequest(`${key} contains invalid characters`);
+  return t || null;
+}
+
+function reqText(body, key, max) {
+  const t = optText(body, key, max);
+  if (!t) throw new BadRequest(`${key} is required`);
+  return t;
+}
+
+/** JSON object body (not array / not missing). */
+function objBody(req) {
+  const b = req.body;
+  if (b === undefined) return {};
+  if (b === null || typeof b !== 'object' || Array.isArray(b)) throw new BadRequest('Body must be a JSON object');
+  return b;
+}
+
+/** Wrap a handler so thrown BadRequest/async errors reach the error middleware. */
+const h = (fn) => (req, res, next) => {
+  try {
+    const r = fn(req, res, next);
+    if (r && typeof r.catch === 'function') r.catch(next);
+  } catch (err) {
+    next(err);
+  }
+};
+
+// ---------------------------------------------------------------- app
+
+export function createApp({
+  db,
+  config,
+  provider = createProvider(config),
+  fallback = provider.mode === 'live' ? new DemoProvider() : null,
+  hub = new CallHub({
+    db, provider, fallback,
+    callTimeoutMs: config.callTimeoutMs ?? 90000,
+    retryDelayMs: config.retryDelayMs ?? (provider.mode === 'simulated' ? 4000 : 20000),
+  }),
+}) {
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '1mb' }));
+
+  const requestOr404 = (rawId) => {
+    const id = idParam(rawId, 'request id');
+    const request = db.prepare('SELECT * FROM requests WHERE id = ?').get(id);
+    if (!request) throw new BadRequest('No such request', 404);
+    return request;
+  };
+
+  // Bolna posts the execution payload here on each status change (live mode only). It has its own
+  // larger body limit; Bolna documents no webhook signature, so we require our own token when set.
+  // https://www.bolna.ai/docs/post-call/polling-call-status-webhooks
+  app.post('/api/webhooks/bolna', express.json({ limit: '1mb' }), h((req, res) => {
+    if (!(provider instanceof BolnaProvider)) throw new BadRequest('Bolna webhooks are only accepted in live mode', 404);
+    if (config.bolnaWebhookToken && !safeEqual(req.query.token ?? '', config.bolnaWebhookToken)) {
+      throw new BadRequest('bad token', 401);
+    }
+    const body = objBody(req);
+    if (typeof body.id !== 'string' || !body.id || body.id.length > 100 || typeof body.status !== 'string' || body.status.length > 50) {
+      throw new BadRequest('expected an execution payload with id and status');
+    }
+    const result = provider.handleWebhook(body);
+    res.status(200).json({ ok: true, handled: result.handled });
+  }));
+
+  app.use('/api', express.json({ limit: '32kb' }));
 
   app.get('/api/health', (_req, res) => {
     let dbOk = false;
@@ -42,90 +133,98 @@ export function createApp({ db, config, provider = createProvider(config), hub =
   });
 
   // What the buyer said -> a draft request for the card. Nothing is stored yet.
-  app.post('/api/parse', (req, res) => {
-    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
-    if (!text || text.length > 1000) return res.status(400).json({ error: 'text is required (max 1000 chars)' });
+  app.post('/api/parse', h((req, res) => {
+    const text = reqText(objBody(req), 'text', 1000);
     res.json(parseRequest(text, { defaultArea: config.buyerArea }));
-  });
+  }));
 
-  app.get('/api/requests/:id', (req, res) => {
-    const id = Number(req.params.id);
-    const request = Number.isInteger(id) ? db.prepare('SELECT * FROM requests WHERE id = ?').get(id) : null;
-    if (!request) return res.status(404).json({ error: 'no such request' });
-    const order = db.prepare("SELECT id FROM orders WHERE request_id = ? AND status != 'cancelled' ORDER BY id DESC").get(id);
-    res.json({ request, ranking: hub.ranking(id), order: order ? hub.orderDetails(order.id) : null, mode: provider.mode });
-  });
+  // Create a part request and start calling dealers.
+  app.post('/api/requests', h((req, res) => {
+    const b = objBody(req);
+    const raw = reqText(b, 'raw_text', 1000);
+    const partNo = optText(b, 'part_no', 64);
+    const brand = optText(b, 'brand', 64);
+    const area = optText(b, 'area', 200);
+    const neededBy = optText(b, 'needed_by', 40);
+    if (neededBy && Number.isNaN(Date.parse(neededBy))) throw new BadRequest('needed_by must be an ISO 8601 date-time');
+    let qty = null;
+    if (b.qty != null && b.qty !== '') {
+      qty = Number(b.qty);
+      if (!Number.isInteger(qty) || qty < 1 || qty > 100000) throw new BadRequest('qty must be a whole number from 1 to 100000');
+    }
+
+    const id = Number(
+      db.prepare('INSERT INTO requests (raw_text, part_no, brand, qty, needed_by, area) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(raw, partNo, brand, qty, neededBy, area).lastInsertRowid
+    );
+    hub.startRequest(id).catch((err) => console.error(`request ${id}: ${err.message}`));
+    res.status(201).json({ id, mode: provider.mode, stream: `/api/requests/${id}/stream` });
+  }));
+
+  app.get('/api/requests/:id', h((req, res) => {
+    const request = requestOr404(req.params.id);
+    const order = db.prepare("SELECT id FROM orders WHERE request_id = ? AND status != 'cancelled' ORDER BY id DESC").get(request.id);
+    res.json({ request, ranking: hub.ranking(request.id), order: order ? hub.orderDetails(order.id) : null, mode: provider.mode });
+  }));
+
+  // "Ask again": call one dealer back about what's missing or uncertain.
+  app.post('/api/requests/:id/dealers/:dealerId/ask-again', h((req, res) => {
+    const dealerId = idParam(req.params.dealerId, 'dealer id');
+    const request = requestOr404(req.params.id);
+    try {
+      const r = hub.askAgain(request.id, dealerId);
+      res.status(202).json(r);
+    } catch (err) {
+      throw err.status ? new BadRequest(err.message, err.status) : err;
+    }
+  }));
 
   // Buyer approves a dealer by tap ({ dealer_id }) or by voice ({ utterance: "Kalpavriksha se le lo" }).
   // Creates the order, places the confirmation call; the PO link arrives on the stream as 'order'.
-  app.post('/api/requests/:id/approve', (req, res) => {
-    const id = Number(req.params.id);
-    const request = Number.isInteger(id) ? db.prepare('SELECT * FROM requests WHERE id = ?').get(id) : null;
-    if (!request) return res.status(404).json({ error: 'no such request' });
-
-    const { ranked, topPick } = hub.ranking(id);
+  app.post('/api/requests/:id/approve', h((req, res) => {
+    const request = requestOr404(req.params.id);
+    const b = objBody(req);
+    const { ranked, topPick } = hub.ranking(request.id);
     const candidates = ranked.map((q) => ({ id: q.dealer_id, name: q.dealer_name }));
-    let dealerId = null;
+
+    let dealerId;
     let how = 'tap';
-    if (req.body?.dealer_id != null) {
-      dealerId = Number(req.body.dealer_id);
-      if (!candidates.some((c) => c.id === dealerId)) return res.status(400).json({ error: 'That dealer has no quote for this request' });
-    } else if (typeof req.body?.utterance === 'string' && req.body.utterance.trim()) {
-      const m = matchDealer(req.body.utterance, candidates, { topPickId: topPick?.dealer_id });
+    if (b.dealer_id != null) {
+      dealerId = idParam(b.dealer_id, 'dealer_id');
+      if (!candidates.some((c) => c.id === dealerId)) throw new BadRequest('That dealer has no quote for this request');
+    } else {
+      const utterance = reqText(b, 'utterance', 300);
+      const m = matchDealer(utterance, candidates, { topPickId: topPick?.dealer_id });
       if (!m) {
-        return res.status(422).json({
-          error: 'Could not tell which dealer you meant. Say the dealer name, e.g. "Kalpavriksha se le lo".',
-          heard: req.body.utterance, options: candidates.map((c) => c.name),
+        throw new BadRequest('Could not tell which dealer you meant. Say the dealer name, e.g. "Kalpavriksha se le lo".', 422, {
+          heard: utterance, options: candidates.map((c) => c.name),
         });
       }
       dealerId = m.dealerId;
       how = m.how;
-    } else {
-      return res.status(400).json({ error: 'Send dealer_id or utterance' });
     }
-
-    const existing = db.prepare("SELECT id FROM orders WHERE request_id = ? AND status != 'cancelled'").get(id);
-    if (existing) return res.status(409).json({ error: 'This request already has an order', orderId: existing.id });
 
     const quote = ranked.find((q) => q.dealer_id === dealerId);
-    const orderId = Number(db.prepare('INSERT INTO orders (request_id, dealer_id) VALUES (?, ?)').run(id, dealerId).lastInsertRowid);
-    hub.startConfirmation({ orderId, requestId: id, dealerId, quote }).catch((err) => console.error(`order ${orderId}: ${err.message}`));
-    res.status(201).json({ orderId, dealerId, dealerName: quote.dealer_name, how, mode: provider.mode });
-  });
-
-  app.get('/api/orders/:id', (req, res) => {
-    const details = hub.orderDetails(Number(req.params.id));
-    if (!details) return res.status(404).json({ error: 'no such order' });
-    res.json(details);
-  });
-
-  // Create a part request and start calling dealers. Parsing raw_text comes later;
-  // for now structured fields may be passed alongside it.
-  app.post('/api/requests', (req, res) => {
-    const b = req.body ?? {};
-    const raw = typeof b.raw_text === 'string' ? b.raw_text.trim() : '';
-    if (!raw || raw.length > 1000) return res.status(400).json({ error: 'raw_text is required (max 1000 chars)' });
-    const fields = { part_no: optStr(b.part_no), brand: optStr(b.brand), needed_by: optStr(b.needed_by), area: optStr(b.area) };
-    for (const [k, v] of Object.entries(fields)) {
-      if (v === undefined) return res.status(400).json({ error: `${k} must be a string` });
+    if (quote.in_stock !== true || quote.unit_price == null) {
+      throw new BadRequest('That dealer has not quoted a price for stock they have. Ask again first.', 409);
     }
-    const qty = b.qty == null ? null : Number(b.qty);
-    if (qty !== null && !(Number.isInteger(qty) && qty > 0)) return res.status(400).json({ error: 'qty must be a positive integer' });
+    const existing = db.prepare("SELECT id FROM orders WHERE request_id = ? AND status != 'cancelled'").get(request.id);
+    if (existing) throw new BadRequest('This request already has an order', 409, { orderId: existing.id });
 
-    const id = Number(
-      db.prepare('INSERT INTO requests (raw_text, part_no, brand, qty, needed_by, area) VALUES (?, ?, ?, ?, ?, ?)')
-        .run(raw, fields.part_no, fields.brand, qty, fields.needed_by, fields.area).lastInsertRowid
-    );
-    hub.startRequest(id).catch((err) => console.error(`request ${id}: ${err.message}`));
-    res.status(201).json({ id, mode: provider.mode, stream: `/api/requests/${id}/stream` });
-  });
+    const orderId = Number(db.prepare('INSERT INTO orders (request_id, dealer_id) VALUES (?, ?)').run(request.id, dealerId).lastInsertRowid);
+    hub.startConfirmation({ orderId, requestId: request.id, dealerId, quote }).catch((err) => console.error(`order ${orderId}: ${err.message}`));
+    res.status(201).json({ orderId, dealerId, dealerName: quote.dealer_name, how, mode: provider.mode });
+  }));
+
+  app.get('/api/orders/:id', h((req, res) => {
+    const details = hub.orderDetails(idParam(req.params.id, 'order id'));
+    if (!details) throw new BadRequest('No such order', 404);
+    res.json(details);
+  }));
 
   // Server-Sent Events: replays history, then streams live call events for one request.
-  app.get('/api/requests/:id/stream', (req, res) => {
-    const id = Number(req.params.id);
-    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'bad request id' });
-    if (!db.prepare('SELECT 1 FROM requests WHERE id = ?').get(id)) return res.status(404).json({ error: 'no such request' });
-
+  app.get('/api/requests/:id/stream', h((req, res) => {
+    const id = requestOr404(req.params.id).id;
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-cache, no-transform',
@@ -142,7 +241,7 @@ export function createApp({ db, config, provider = createProvider(config), hub =
     const past = hub.history(id);
     if (past.length === 0) {
       // e.g. after a restart: no in-memory events, so describe what the DB knows.
-      res.write(`event: snapshot\ndata: ${JSON.stringify({ requestId: id, mode: provider.mode, calls: hub.snapshot(id) })}\n\n`);
+      res.write(`event: snapshot\ndata: ${JSON.stringify({ requestId: id, mode: provider.mode, calls: hub.snapshot(id), ranking: hub.ranking(id) })}\n\n`);
     }
     past.forEach(send);
     const unsubscribe = hub.subscribe(id, send);
@@ -151,26 +250,22 @@ export function createApp({ db, config, provider = createProvider(config), hub =
       clearInterval(heartbeat);
       unsubscribe();
     });
-  });
+  }));
 
-  // Bolna posts the execution payload here on each status change (live mode only).
-  // Bolna documents no webhook signature, so we require our own token in the URL when one is set.
-  // https://www.bolna.ai/docs/post-call/polling-call-status-webhooks
-  app.post('/api/webhooks/bolna', (req, res) => {
-    if (!(provider instanceof BolnaProvider)) {
-      return res.status(404).json({ error: 'Bolna webhooks are only accepted in live mode' });
-    }
-    if (config.bolnaWebhookToken && !safeEqual(req.query.token ?? '', config.bolnaWebhookToken)) {
-      return res.status(401).json({ error: 'bad token' });
-    }
-    if (!req.body || typeof req.body.id !== 'string' || typeof req.body.status !== 'string') {
-      return res.status(400).json({ error: 'expected an execution payload with id and status' });
-    }
-    const result = provider.handleWebhook(req.body);
-    res.status(200).json({ ok: true, handled: result.handled });
+  app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
+
+  // eslint-disable-next-line no-unused-vars
+  app.use((err, _req, res, _next) => {
+    if (err instanceof BadRequest) return res.status(err.status).json({ error: err.message, ...err.extra });
+    if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Body must be valid JSON' });
+    if (err.type === 'entity.too.large') return res.status(413).json({ error: 'Body is too large' });
+    if (err.type === 'encoding.unsupported' || err.type === 'charset.unsupported') return res.status(415).json({ error: 'Unsupported body encoding' });
+    console.error(err);
+    res.status(500).json({ error: 'Something went wrong on the server' });
   });
 
   app.use(express.static(PUBLIC_DIR));
+  app.locals.hub = hub;
   return app;
 }
 
@@ -190,6 +285,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     }
   });
   const shutdown = () => {
+    app.locals.hub.close();
     provider.close();
     server.close(() => {
       db.close();

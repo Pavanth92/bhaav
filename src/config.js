@@ -16,6 +16,12 @@ export function resolveMode(env = process.env) {
     : { mode: 'live', requested, missing: [] };
 }
 
+/** Positive number of seconds from env, as milliseconds; `fallback` (ms or null) otherwise. */
+function secondsMs(value, fallback) {
+  const n = Number(value);
+  return value != null && value !== '' && Number.isFinite(n) && n > 0 ? Math.round(n * 1000) : fallback;
+}
+
 export function loadConfig(env = process.env) {
   const port = Number.parseInt(env.PORT ?? '3000', 10);
   return {
@@ -23,5 +29,7 @@ export function loadConfig(env = process.env) {
     ...resolveMode(env),
     bolnaWebhookToken: env.BOLNA_WEBHOOK_TOKEN?.trim() || null,
     buyerArea: env.BUYER_AREA?.trim() || 'Peenya, Bengaluru',
+    callTimeoutMs: secondsMs(env.CALL_TIMEOUT_SECONDS, 90000),
+    retryDelayMs: secondsMs(env.RETRY_DELAY_SECONDS, null), // null: 4 s in demo, 20 s live
   };
 }

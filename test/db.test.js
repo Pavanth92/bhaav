@@ -13,7 +13,7 @@ test('creates all tables with the expected columns', () => {
   const cols = (t) => db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
   assert.deepEqual(cols('dealers'), ['id', 'name', 'phone', 'area', 'language', 'specialties']);
   assert.deepEqual(cols('requests'), ['id', 'raw_text', 'part_no', 'brand', 'qty', 'needed_by', 'area', 'created_at']);
-  assert.deepEqual(cols('calls'), ['id', 'request_id', 'dealer_id', 'status', 'transcript', 'started_at', 'ended_at', 'mode', 'provider_call_id']);
+  assert.deepEqual(cols('calls'), ['id', 'request_id', 'dealer_id', 'status', 'transcript', 'started_at', 'ended_at', 'mode', 'provider_call_id', 'purpose', 'attempt']);
   assert.deepEqual(cols('quotes'), ['id', 'call_id', 'in_stock', 'qty', 'unit_price', 'gst_included', 'eta_hours', 'brand', 'spec_match', 'conditions', 'confidence', 'needs_verify', 'evidence']);
   assert.deepEqual(cols('orders'), ['id', 'request_id', 'dealer_id', 'status', 'created_at']);
   assert.deepEqual(cols('parts'), ['id', 'part_no', 'category', 'description', 'common_brands']);
