@@ -102,3 +102,13 @@ test('waLink URL-encodes the text', () => {
   const link = waLink('+91 98765 43210', 'PO / खरीद आदेश');
   assert.equal(link, `https://wa.me/919876543210?text=${encodeURIComponent('PO / खरीद आदेश')}`);
 });
+
+test('matchDealer: a plain yes approves the top pick', () => {
+  for (const said of ['haan', 'haan ji, le lo', 'theek hai', 'हाँ, ले लो', 'ok']) {
+    assert.deepEqual(matchDealer(said, dealers, { topPickId: 2 }), { dealerId: 2, how: 'top_pick' }, said);
+  }
+  assert.equal(matchDealer('nahi', dealers, { topPickId: 2 }), null);
+  assert.equal(matchDealer('haan nahi', dealers, { topPickId: 2 }), null);
+  assert.equal(matchDealer('haan', dealers), null, 'no top pick, no approval');
+  assert.equal(matchDealer('haan Kalpavriksha se le lo', dealers, { topPickId: 2 }).dealerId, 1, 'a name beats the top pick');
+});

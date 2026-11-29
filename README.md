@@ -31,12 +31,13 @@ npm start
 - "LC1D18M7 contactor teen nag kal subah tak"
 - "A42 belt chaar piece turant"
 
-Check the request card (Edit if needed), then tap **Call dealers**. Four to six dealer cards ring, talk and quote over the next 3–12 seconds each.
+Bhaav reads the request back in Hindi and asks "डीलरों को कॉल करूँ?". Say "haan, call karo" (or tap **Call dealers**). Say "nahi" to edit it. Four to six dealer cards ring, talk and quote over the next 3–12 seconds each.
 
-**2. Pick a dealer.** Tap **Order** in the comparison table, or press the mic and say:
+**2. Pick a dealer.** Bhaav says the top pick out loud ("सबसे अच्छा: Ganesha… Ganesha से ले लूँ?") and listens. Answer:
 
+- "haan" (order from the top pick)
 - "Ganesha se le lo" (any dealer's name works, in Latin or Devanagari)
-- "pehle wale se le lo" (the top pick)
+- or tap **Order** in the comparison table
 
 Bhaav places a confirmation call, then shows **Send PO on WhatsApp** with a Hindi + English purchase order.
 
@@ -60,7 +61,7 @@ Your quote appears on the buyer page tagged **Dealer console**. Every dealer wit
    - Any field below 0.7 confidence is flagged **Check …** with the dealer's own words.
 4. **Rank.** Exact spec match first, then in stock (full quantity before partial), then fastest ETA, then lowest landed price (unit × qty, plus 18% when GST is excluded). An incomplete quote is never ranked first. → `src/core/rank.js`
 5. **Fill gaps.** No answer is retried once automatically. **Ask again** calls a dealer back about only the missing or uncertain fields, and merges the answers into their quote.
-6. **Approve.** Tap, or say "<dealer> se le lo". → `src/core/matchDealer.js`
+6. **Approve.** Bhaav speaks the top pick and asks. Say "haan", or "<dealer> se le lo", or tap. → `src/core/matchDealer.js`, `public/intents.js`
 7. **Confirm and order.** A confirmation call goes to the chosen dealer, then a `wa.me` link opens WhatsApp with the PO text prefilled. → `src/core/po.js`
 
 ## Architecture
@@ -83,7 +84,7 @@ src/
   core/
     parseRequest.js  extractQuote.js  hindiNumbers.js  hinglish.js
     rank.js  matchDealer.js  po.js  brands.js
-test/                    node:test, 180 tests
+test/                    node:test, 185 tests
 ```
 
 ```
@@ -138,7 +139,7 @@ The Round 2 statement, point by point (quoted exactly, from [CLAUDE.md](CLAUDE.m
 |---|---|---|
 | "Build a working voice-first prototype for India." | Hindi, Hinglish and English speech in (Web Speech, hi-IN with en-IN fallback). Devanagari and Hindi number words are understood ("तीन सौ अस्सी" = 380). The dealer console speaks its questions in Hindi. | Done. Mic tested only in desktop Chrome. |
 | "One core flow that works end to end. Not a full product." | Spoken request → parallel dealer calls → extracted quotes → ranking → spoken approval ("Ganesha se le lo") → confirmation call → WhatsApp PO. | Done in demo mode. Five full end-to-end runs passed against a running server. |
-| "The main task in your product is done by speaking." | The request and the approval are spoken. Dealers can answer by voice on the console. | **Partly.** Starting the calls (**Call dealers**) still needs a tap, and the ranked result is shown, not spoken. See [Gaps](#gaps-against-the-round-2-statement). |
+| "The main task in your product is done by speaking." | The whole loop is spoken. The page reads the request back ("SKF 6205 2RS, दो पीस, आज। डीलरों को कॉल करूँ?") and "haan, call karo" starts the calls. It then speaks the top pick ("सबसे अच्छा: Ganesha… Ganesha से ले लूँ?"), and "haan" or a dealer's name places the order. Every step can also be tapped. | Done. Checked in the browser with typed input; a real microphone wasn't available there. |
 | "Think of something people in India do today by typing, tapping or filling forms, and make it work by voice." | Replaces typed IndiaMART/Moglix request forms, tapping through WhatsApp chats to each dealer, and typing the PO into Tally or on paper. | Done. Sending the PO is still one tap in WhatsApp, because WhatsApp doesn't allow sending without the user. |
 | "Choose one theme, then a real problem within it." | Livelihoods and small business: a breakdown spare part for an MSME factory line. | Done |
 | "1. Code on GitHub: public, and starts without any secret keys." | https://github.com/Pavanth92/bhaav is public. With no `.env` the app starts in demo mode with simulated dealers labelled **SIMULATED**. | Done. Checked on a clean clone with no `.env`. |
@@ -161,14 +162,13 @@ The Round 2 statement, point by point (quoted exactly, from [CLAUDE.md](CLAUDE.m
 | `docker compose up` on port 3000 | `Dockerfile`, `docker-compose.yml` | Written. Not run locally (no Docker on the build machine). |
 | `.env.example` documents every variable | `.env.example` | Done |
 | Node 22, Express, `node:sqlite`, plain front end, no build | | Done |
-| Tests with `npm test` | `test/` | 180 passing |
+| Tests with `npm test` | `test/` | 185 passing |
 
 ### Gaps against the Round 2 statement
 
-1. **Starting the calls is a tap.** After the request card appears, the buyer taps **Call dealers**. A spoken "haan, call karo" (or calling automatically when the card has no missing fields) would keep the whole main task spoken.
-2. **The answer isn't spoken back to the buyer.** The ranking appears on screen only. Reading the top pick aloud ("Sabse accha Ganesha: 2 ghante, 908 rupaye. Le lun?") would close the voice loop before the spoken approval.
-3. **The demo video and deck PDF don't exist yet.** The script and outline are ready.
-4. **The live link isn't verified yet.**
+1. **The demo video and deck PDF don't exist yet.** The script and outline are ready.
+2. **The live link isn't verified yet.**
+3. **Sending the PO is one tap in WhatsApp.** WhatsApp doesn't let an app send a message for the user.
 
 ## What's simulated and what's real
 
@@ -218,7 +218,7 @@ The Round 2 statement, point by point (quoted exactly, from [CLAUDE.md](CLAUDE.m
 npm test
 ```
 
-180 tests (node:test). They cover:
+185 tests (node:test). They cover:
 - the database schema and seed data
 - the demo provider (all six cases, timing)
 - Bolna request and webhook mapping against a fake API

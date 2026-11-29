@@ -1,5 +1,7 @@
 // Bhaav front end. Plain JS, no build step.
 
+import { isYes, isNo, requestReadback, rankingSummary } from './intents.js';
+
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, props = {}, ...kids) => {
   const n = document.createElement(tag);
@@ -39,7 +41,9 @@ const state = {
   ranking: null,
   order: null,
   confirming: null,
-  micMode: 'request',  // 'request' | 'approve' | 'off'
+  micMode: 'request',  // 'request' | 'confirm' | 'calling' | 'approve' | 'off'
+  voiceUsed: false,    // the buyer has spoken at least once: talk back and keep listening
+  spokenTopPick: null, // dealer id of the top pick we last read out
   lang: 'hi-IN',
   source: null,
 };
@@ -82,6 +86,7 @@ function listen() {
   r.interimResults = true;
   r.maxAlternatives = 1;
   let finalText = '';
+  state.voiceUsed = true;
   $('#mic').setAttribute('aria-pressed', 'true');
   $('#mic .mic-label').textContent = 'Listening';
   setStatus(state.lang === 'hi-IN' ? 'Sun rahe hain… bolna shuru kariye.' : 'Listening… start speaking.');
@@ -123,9 +128,34 @@ function listen() {
 }
 
 function handleSpeech(text) {
-  if (state.micMode === 'approve') approveByVoice(text);
-  else readRequest(text);
+  if (state.micMode === 'approve') return approveByVoice(text);
+  if (state.micMode === 'confirm') {
+    // "haan, call karo" starts the calls; "nahi" opens Edit; anything longer is a new request.
+    if (isYes(text) && text.trim().split(/\s+/).length <= 5) { setHeard(text); return callDealers(); }
+    if (isNo(text) && text.trim().split(/\s+/).length <= 5) { setHeard(text); openEdit(); return setStatus('Change what’s wrong, then Save.'); }
+  }
+  readRequest(text);
 }
+
+// ---------------------------------------------------------------- speech out
+/** Say something to the buyer in Hindi, then run `then` (e.g. start listening). Silent if no TTS. */
+function speakOut(text, then = () => {}) {
+  if (!('speechSynthesis' in window) || !text) return then();
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = 'hi-IN';
+  const voice = speechSynthesis.getVoices().find((v) => v.lang?.toLowerCase().startsWith('hi'));
+  if (voice) u.voice = voice;
+  let done = false;
+  const finish = () => { if (!done) { done = true; clearTimeout(timer); then(); } };
+  const timer = setTimeout(finish, 1500 + text.length * 90); // some browsers never fire onend
+  u.onend = finish;
+  u.onerror = finish;
+  speechSynthesis.speak(u);
+}
+
+/** After speaking a question, listen for the answer, but only if the buyer is using voice. */
+const listenIfVoice = () => { if (state.voiceUsed && SR && !recognizer) listen(); };
 
 // ---------------------------------------------------------------- request card
 async function readRequest(text) {
@@ -136,6 +166,11 @@ async function readRequest(text) {
     setStatus('');
     renderDraft();
     $('#request-card').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    const rb = requestReadback(state.draft);
+    state.micMode = rb.ask ? 'confirm' : 'request';
+    state.readback = rb;
+    updateAskCopy();
+    speakOut(rb.speak, listenIfVoice);
   } catch (err) {
     setStatus(err.message);
   }
@@ -232,6 +267,8 @@ async function callDealers() {
       raw_text: d.raw_text, part_no: d.part_no, brand: d.brand, qty: d.qty, needed_by: d.needed_by, area: d.area,
     });
     state.requestId = r.id;
+    state.micMode = 'calling';
+    updateAskCopy();
     setMode(r.mode);
     history.replaceState(null, '', `#r=${r.id}`);
     renderDraft();
@@ -300,7 +337,17 @@ function openStream(id) {
     $('#results-sub').textContent = `${n} of ${state.dealers.size} dealers quoted`;
   });
   on('confirming', (d) => { state.confirming = { ...d, state: 'dialling', lines: [] }; renderOrder(); });
-  on('order', (d) => { state.order = d; state.micMode = 'off'; renderOrder(); renderRanking(); updateAskCopy(); });
+  on('order', (d) => {
+    state.order = d;
+    state.micMode = 'off';
+    setHeard('');
+    renderOrder();
+    renderRanking();
+    updateAskCopy();
+    speakOut(d.order?.status === 'confirmed'
+      ? `${shortName(d.dealer?.dealerName)} ने ऑर्डर कन्फर्म कर दिया। व्हाट्सऐप पर पीओ भेज दीजिए।`
+      : 'डीलर ने कॉल पर कन्फर्म नहीं किया। व्हाट्सऐप पर पीओ भेज कर पूछ लीजिए।');
+  });
   src.onerror = () => { /* EventSource reconnects on its own and the server replays history. */ };
 }
 
@@ -448,8 +495,17 @@ function renderRanking() {
 
   if (!ordered && r.ranked.length) {
     state.micMode = 'approve';
+    const summary = rankingSummary(r);
+    state.summary = summary;
     const name = shortName(r.topPick?.dealer_name ?? r.ranked[0].dealer_name);
-    $('#approve-hint').textContent = `Tap Order, or press the mic and say “${name} se le lo”.`;
+    $('#approve-hint').textContent = r.topPick
+      ? `Tap Order, or say “haan” to order from ${name}, or another dealer’s name (“… se le lo”).`
+      : summary.text;
+    const topId = r.topPick?.dealer_id ?? 'none';
+    if (state.spokenTopPick !== topId) {
+      state.spokenTopPick = topId;
+      speakOut(summary.speak, () => { if (summary.ask) listenIfVoice(); });
+    }
   } else {
     $('#approve-hint').textContent = '';
   }
@@ -527,14 +583,24 @@ function updateAskCopy() {
   const hint = $('#ask-hint');
   const mic = $('#mic');
   const typeBox = $('#type-box');
-  typeBox.hidden = state.micMode === 'off';
-  $('#type-submit').textContent = state.micMode === 'approve' ? 'Order' : 'Read request';
+  typeBox.hidden = ['off', 'calling'].includes(state.micMode);
+  $('#type-submit').textContent = { approve: 'Order', confirm: 'Send' }[state.micMode] ?? 'Read request';
   $('#type-input').placeholder = state.micMode === 'approve'
-    ? `${shortName(state.ranking?.topPick?.dealer_name ?? state.ranking?.ranked?.[0]?.dealer_name ?? 'Dealer')} se le lo`
-    : 'Line 2 ki motor ka bearing gaya, SKF 6205 2RS chahiye, do piece, aaj hi';
-  if (state.micMode === 'approve') {
-    title.textContent = 'Kisse lena hai?';
-    hint.textContent = 'Say the dealer’s name: “… se le lo”. Or tap Order in the table.';
+    ? `haan, or: ${shortName(state.ranking?.topPick?.dealer_name ?? state.ranking?.ranked?.[0]?.dealer_name ?? 'Dealer')} se le lo`
+    : state.micMode === 'confirm' ? 'haan, call karo'
+      : 'Line 2 ki motor ka bearing gaya, SKF 6205 2RS chahiye, do piece, aaj hi';
+  if (state.micMode === 'confirm') {
+    title.textContent = 'Call karun?';
+    hint.textContent = state.readback?.text ?? 'Say “haan, call karo”, or tap Call dealers.';
+    mic.disabled = !SR;
+  } else if (state.micMode === 'calling') {
+    title.textContent = 'Dealers ko call kar rahe hain…';
+    hint.textContent = 'Quotes appear below as dealers answer.';
+    mic.disabled = true;
+  } else if (state.micMode === 'approve') {
+    const top = state.ranking?.topPick;
+    title.textContent = top ? `${shortName(top.dealer_name)} se le lun?` : 'Kisse lena hai?';
+    hint.textContent = state.summary?.text ?? 'Say the dealer’s name: “… se le lo”. Or tap Order in the table.';
     mic.disabled = !SR;
   } else if (state.micMode === 'off') {
     title.textContent = state.order ? 'Order ho gaya.' : 'Order lag raha hai…';
@@ -560,7 +626,7 @@ async function boot() {
     e.preventDefault();
     const text = $('#type-input').value.trim();
     if (!text) return;
-    if (state.micMode === 'approve') approveByVoice(text); else readRequest(text);
+    handleSpeech(text);
   });
   $('#edit-btn').addEventListener('click', openEdit);
   $('#edit-cancel').addEventListener('click', closeEdit);

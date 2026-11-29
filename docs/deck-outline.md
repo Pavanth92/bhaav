@@ -31,11 +31,11 @@ Anything marked *(team to fill)* needs facts only the team has. Don't put invent
 - **Quote the brief:** "One core flow that works end to end."
 - Play the demo video (`docs/demo-script.md`). If presenting live, use two windows: the buyer page and a dealer console.
 - The flow, in order:
-  1. spoken request
+  1. spoken request, read back in Hindi; "haan, call karo"
   2. dealers called in parallel
   3. quotes read from each call
-  4. ranked answer
-  5. spoken approval ("Ganesha se le lo")
+  4. ranked answer, spoken aloud ("सबसे अच्छा: Ganesha… ले लूँ?")
+  5. spoken approval ("haan", or "Ganesha se le lo")
   6. confirmation call
   7. WhatsApp purchase order in Hindi and English
 
@@ -69,13 +69,12 @@ Be honest about these. Each is a real dependency or risk.
 ## 8. Built so far, and the ask
 - **Built:**
   - public code that starts without keys
-  - 180 automated tests
+  - 185 automated tests
   - five end-to-end demo runs
   - a dealer console where a person really answers by voice
   - *(live link if verified)*
 - **Not yet:**
   - real phone calls
-  - voice for "Call dealers" and a spoken answer back to the buyer (gaps listed in the README)
   - `docker compose up` run locally
 - **Ask** *(team to fill)*: pilot factories, telephony credits, dealer introductions.
 - **Visual:** end card with the repo link and the live link.

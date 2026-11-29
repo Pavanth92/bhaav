@@ -174,7 +174,8 @@ test('approve by voice -> confirmation call -> order with WhatsApp link', async 
       const dec = new TextDecoder();
       for await (const chunk of r.body) {
         buf += dec.decode(chunk, { stream: true });
-        if (buf.includes('event: order')) { clearTimeout(timer); ctrl.abort(); return resolve(buf); }
+        // Wait for the whole event block: a chunk can end in the middle of the data line.
+        if (/event: order\ndata: .+\n\n/.test(buf)) { clearTimeout(timer); ctrl.abort(); return resolve(buf); }
       }
     })().catch(() => {});
   });

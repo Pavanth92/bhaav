@@ -35,6 +35,8 @@ const words = (text) => String(text ?? '').split(/[^\p{L}\p{M}]+/u).filter(Boole
 const close = (a, b) => (a.length >= 2 && a === b) || (a.length >= 3 && b.length >= 3 && (a.startsWith(b) || b.startsWith(a)));
 
 const TOP_PICK = /\b(pehl[ae]|pahl[ae]|first|top|number\s*(one|1|ek)|sabse\s*upar|best)\b|पहल[ेा]|सबसे ऊपर/i;
+// A short yes with no dealer name: "haan", "haan ji le lo", "theek hai", "हाँ, ले लो". A "no" anywhere blocks it.
+const PLAIN_YES = /^(?!.*(nahi|nahin|\bno\b|\bmat\b|नहीं|नही|मत))[\s,.!।]*(haan|han|haa|ha|ji|jee|yes|ok|okay|theek|thik|bilkul|हाँ|हां|जी|ठीक|बिल्कुल)(?=$|[^\p{L}\p{M}])[\p{L}\p{M}\s,.!।]{0,30}$/iu;
 const INTENT = /\b(le\s*lo|lelo|le\s*lenge|mangwa|mangao|order|book|final|confirm|wala|wale)\b|ले\s*लो|लेलो|मंगवा|ऑर्डर|वाले/i;
 
 /**
@@ -53,7 +55,8 @@ export function matchDealer(utterance, dealers, { topPickId } = {}) {
   const best = Math.max(0, ...scores.map((s) => s.score));
   const winners = scores.filter((s) => s.score === best);
   if (best > 0 && winners.length === 1) return { dealerId: winners[0].id, how: 'name' };
-  if (topPickId != null && TOP_PICK.test(utterance)) return { dealerId: topPickId, how: 'top_pick' };
+  // "pehle wale se le lo", or a plain "haan" in reply to "Ganesha se le lun?", means the top pick.
+  if (topPickId != null && (TOP_PICK.test(utterance) || PLAIN_YES.test(String(utterance).trim()))) return { dealerId: topPickId, how: 'top_pick' };
   return null;
 }
 
