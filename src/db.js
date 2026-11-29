@@ -44,7 +44,8 @@ CREATE TABLE IF NOT EXISTS calls (
   transcript TEXT,
   started_at TEXT,
   ended_at   TEXT,
-  mode       TEXT NOT NULL CHECK (mode IN ('simulated','live'))
+  mode       TEXT NOT NULL CHECK (mode IN ('simulated','live')),
+  provider_call_id TEXT                      -- id from the CallProvider (e.g. Bolna execution_id)
 );
 
 CREATE TABLE IF NOT EXISTS quotes (
@@ -76,9 +77,19 @@ CREATE INDEX IF NOT EXISTS idx_quotes_call   ON quotes(call_id);
 CREATE INDEX IF NOT EXISTS idx_orders_request ON orders(request_id);
 `;
 
+// Columns added after the first schema. Applied to existing databases by migrate().
+const ADDED_COLUMNS = [
+  ['calls', 'provider_call_id', 'TEXT'],
+];
+
 /** Create tables if missing. Safe to run repeatedly. */
 export function migrate(db) {
   db.exec(SCHEMA);
+  for (const [table, column, type] of ADDED_COLUMNS) {
+    const has = db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column);
+    if (!has) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_calls_provider_id ON calls(provider_call_id)');
 }
 
 function inTransaction(db, fn) {
