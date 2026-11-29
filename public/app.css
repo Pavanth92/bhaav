@@ -267,3 +267,9 @@ textarea { resize: vertical; }
 }
 @media (prefers-color-scheme: dark) { .banner { background: #7d2a1f; } }
 .btn-small { min-height: 40px; padding: 4px 14px; justify-self: start; font-size: 15px; }
+
+.tag-console { color: var(--machine-deep); border-color: var(--machine); }
+@media (prefers-color-scheme: dark) { .tag-console { color: var(--machine); } }
+.foot { max-width: 1360px; margin: 0 auto; padding: 8px 16px 32px; color: var(--steel); font-size: 15px; }
+.foot a { color: var(--machine-deep); font-weight: 600; }
+@media (prefers-color-scheme: dark) { .foot a { color: var(--machine); } }

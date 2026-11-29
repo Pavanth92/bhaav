@@ -176,7 +176,8 @@ export class CallHub {
     const request = this.#sql.request.get(order.request_id);
     const dealer = dealerFromRow(this.#sql.dealer.get(order.dealer_id));
     const quote = this.ranking(order.request_id).ranked.find((q) => q.dealer_id === order.dealer_id) ?? {};
-    const simulated = quote.mode ? quote.mode === 'simulated' : this.#primary.mode === 'simulated';
+    // A demo app (fictional dealers) always marks the PO simulated, even if a console dealer answered.
+    const simulated = this.#primary.mode === 'simulated' || quote.mode === 'simulated';
     const poText = purchaseOrderText({ orderId, request, dealer, quote, simulated });
     return { order, dealer: this.#dealerInfo(dealer), poText, waLink: waLink(dealer.phone, poText) };
   }
@@ -234,6 +235,12 @@ export class CallHub {
       }
     }
     if (ctx.ended) return;
+    // Some providers mix modes per call (dealer console = live, everyone else simulated).
+    const callMode = ctx.provider.callMode?.(ctx.providerCallId);
+    if (callMode && callMode !== ctx.mode) {
+      ctx.mode = callMode;
+      this.#sql.setMode.run(callMode, ctx.callId);
+    }
     this.#sql.setProviderId.run(ctx.providerCallId, ctx.callId);
     this.#byProviderId.set(ctx.providerCallId, ctx);
     ctx.timer = setTimeout(() => this.#timeout(ctx), this.#callTimeoutMs);

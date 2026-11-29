@@ -21,7 +21,7 @@ after(() => new Promise((resolve) => server.close(resolve)));
 test('GET /api/health returns ok in demo mode with no env', async () => {
   const res = await fetch(`${base}/api/health`);
   assert.equal(res.status, 200);
-  assert.deepEqual(await res.json(), { status: 'ok', mode: 'demo', simulated: true, db: 'ok' });
+  assert.deepEqual(await res.json(), { status: 'ok', mode: 'demo', simulated: true, db: 'ok', dealerConsoles: null });
 });
 
 test('GET / serves the main screen', async () => {

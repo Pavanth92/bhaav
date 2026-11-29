@@ -14,6 +14,7 @@
 
 import { tokenize, findNumbers } from './hindiNumbers.js';
 import { KNOWN_BRANDS } from './brands.js';
+import { toHinglish } from './hinglish.js';
 
 export const VERIFY_THRESHOLD = 0.7;
 const IST_OFFSET_MIN = 330;
@@ -61,6 +62,8 @@ const ETA_EVASION = /pakka nahi|nahi bata sakt|pata nahi|confirm nahi|bata dunga
 
 const IN_STOCK_NO = /(nahi hai|nahin hai|nahi he|khatam|stock (me|mein|main) nahi|out of stock|nahi milega|nahi milegi|available nahi|nahi hoga|maal nahi)/;
 const IN_STOCK_YES = /(available|mil jayega|mil jaega|mil jaayega|milega|ho jayega|ho jaega|de denge|de dunga|stock (me|mein|main) hai|rakha hai|ready hai)/;
+// A promise to deliver implies stock: "shaam tak pahuncha dunga".
+const DELIVERY_PROMISE = /(bhej dunga|bhej denge|bhej deta|bhejta hoon|bhejunga|pahuncha dunga|pahuncha denge|de jayega|aa jayega)/;
 const SPEC_ALT = /(exact (model|number|part)? ?nahi|dusra (type|model|brand)|similar|equivalent|alternate|alternative|compatible|replacement|open hai)/;
 
 const PAYMENT = [
@@ -71,9 +74,10 @@ const PAYMENT = [
 ];
 
 /** Classify every number in a line as price / qty / eta. */
-function classify(text, partDigits) {
+function classify(text, partDigits, priceContext = false) {
   const tokens = tokenize(text);
-  const hasPriceCue = tokens.some((t) => PRICE_CUES.has(t));
+  // priceContext: the line answers a rate question or a read-back, so a bare number is a price.
+  const hasPriceCue = priceContext || tokens.some((t) => PRICE_CUES.has(t));
   const nextAfter = (end) => {
     let k = end;
     while (k < tokens.length && FILLERS.has(tokens[k])) k++;
@@ -123,13 +127,23 @@ function gstInLine(lower) {
  * }}
  */
 export function extractQuote(lines, request = {}, { now = new Date() } = {}) {
-  const turns = (lines ?? []).filter((l) => l && typeof l.text === 'string' && l.text.trim());
+  // Hindi speech recognition returns Devanagari; read it as Hinglish. Snippets keep the original words.
+  const turns = (lines ?? [])
+    .filter((l) => l && typeof l.text === 'string' && l.text.trim())
+    .map((l) => ({ ...l, original: l.text, text: toHinglish(l.text) }));
   if (!turns.some(isDealer)) return null;
 
   const partDigits = new Set((String(request.part_no ?? '').match(/\d+/g) ?? []));
   const partNorm = norm(request.part_no);
   const variant = (/[-\s]([a-z0-9]+)$/i.exec(String(request.part_no ?? '').trim())?.[1] ?? '').toLowerCase();
-  const parsed = turns.map((l) => ({ ...l, lower: l.text.toLowerCase(), ...classify(l.text, partDigits) }));
+  const PRICE_QUESTION = /\b(rate|price|kitna|kitne|daam|keemat|rupaye)\b/i;
+  const parsed = turns.map((l, i) => {
+    const prev = turns[i - 1];
+    const priceContext = isDealer(l) && Boolean(prev) && !isDealer(prev) && PRICE_QUESTION.test(prev.text);
+    return { ...l, lower: l.text.toLowerCase(), ...classify(l.text, partDigits, priceContext) };
+  });
+  // Evidence snippets quote what was actually said (Devanagari stays Devanagari).
+  for (const p of parsed) p.say = p.original ?? p.text;
 
   const field = (value = null, confidence = 0, snippet = null) => ({ value, confidence, snippet });
   const f = {
@@ -151,30 +165,40 @@ export function extractQuote(lines, request = {}, { now = new Date() } = {}) {
         const echoed = line.items.filter((x) => x.kind === 'price').at(-1);
         const dealerPrices = nextLine.items.filter((x) => x.kind === 'price').map((x) => x.value);
         if (echoed && dealerPrices.every((v) => v === echoed.value)) {
-          prices.push({ value: echoed.value, explicit: true, confirmed: true, snippet: `${line.text} → ${nextLine.text}` });
+          prices.push({ value: echoed.value, explicit: true, confirmed: true, snippet: `${line.say} → ${nextLine.say}` });
         }
         const g = gstInLine(line.lower);
-        if (g && !gstInLine(nextLine.lower)) f.gst_included = field(g.value, 0.85, `${line.text} → ${nextLine.text}`);
+        if (g && !gstInLine(nextLine.lower)) f.gst_included = field(g.value, 0.85, `${line.say} → ${nextLine.say}`);
+        const echoedBrand = KNOWN_BRANDS.filter((x) => x.re.test(line.lower)).at(-1);
+        if (echoedBrand && !KNOWN_BRANDS.some((x) => x.re.test(nextLine.lower))) f.brand = field(echoedBrand.name, 0.85, `${line.say} → ${nextLine.say}`);
       }
       return;
     }
 
     // --- stock
-    if (IN_STOCK_NO.test(line.lower)) f.in_stock = field(false, 0.9, line.text);
-    else if (IN_STOCK_YES.test(line.lower) || (AFFIRM.test(line.text) && /\bhai\b/.test(line.lower))) f.in_stock = field(true, 0.9, line.text);
-    else if (SPEC_ALT.test(line.lower) && /\bhai\b/.test(line.lower)) f.in_stock = field(true, 0.8, line.text);
+    // Clause by clause, so "SKF nahi hai, NBC hai" ends up in stock (with NBC), not out of stock.
+    let stock = null;
+    for (const c of line.lower.split(/[,.;!?]+/).map((x) => x.trim()).filter(Boolean)) {
+      if (IN_STOCK_NO.test(c)) stock = { v: false, c: 0.9 };
+      else if (IN_STOCK_YES.test(c)) stock = { v: true, c: 0.9 };
+      else if (/\bhai\b/.test(c) && KNOWN_BRANDS.some((b) => b.re.test(c))) stock = { v: true, c: 0.85 };
+      else if (DELIVERY_PROMISE.test(c) && !stock) stock = { v: true, c: 0.8 };
+    }
+    if (!stock && AFFIRM.test(line.text) && /\bhai\b/.test(line.lower)) stock = { v: true, c: 0.9 };
+    if (!stock && SPEC_ALT.test(line.lower) && /\bhai\b/.test(line.lower)) stock = { v: true, c: 0.8 };
+    if (stock) f.in_stock = field(stock.v, stock.c, line.say);
 
     // --- spec
     const variantRejected = variant && new RegExp(`\\b${variant}\\s+(nahi|nahin|nai)\\b`).test(line.lower);
     if (variantRejected || SPEC_ALT.test(line.lower)) {
-      f.spec_match = field(false, 0.85, line.text);
-      specMismatchSnippet = line.text;
+      f.spec_match = field(false, 0.85, line.say);
+      specMismatchSnippet = line.say;
     } else if (partNorm && norm(line.text).includes(partNorm) && f.spec_match.value !== false) {
-      f.spec_match = field(true, 0.9, line.text);
+      f.spec_match = field(true, 0.9, line.say);
     }
 
     // --- brand (last mention wins)
-    for (const b of KNOWN_BRANDS) if (b.re.test(line.lower)) f.brand = field(b.name, 0.9, line.text);
+    for (const b of KNOWN_BRANDS) if (b.re.test(line.lower)) f.brand = field(b.name, 0.9, line.say);
 
     // --- numbers
     const linePrices = line.items.filter((x) => x.kind === 'price');
@@ -182,21 +206,21 @@ export function extractQuote(lines, request = {}, { now = new Date() } = {}) {
       const between = k > 0 ? line.tokens.slice(linePrices[k - 1].at, p.at).join(' ') : '';
       const corrected = k > 0 && CORRECTION.test(between);
       const echoedBefore = prevLine && !isDealer(prevLine) && prevLine.items.some((x) => x.kind === 'price' && x.value === p.value);
-      prices.push({ value: p.value, explicit: p.explicit, confirmed: Boolean(echoedBefore), corrected, snippet: line.text });
+      prices.push({ value: p.value, explicit: p.explicit, confirmed: Boolean(echoedBefore), corrected, snippet: line.say });
     });
     const qty = line.items.filter((x) => x.kind === 'qty').at(-1);
-    if (qty) f.qty = field(qty.value, 0.9, line.text);
+    if (qty) f.qty = field(qty.value, 0.9, line.say);
 
     const eta = line.items.filter((x) => x.kind === 'eta').at(-1);
     const clock = line.items.filter((x) => x.kind === 'clock').at(-1);
     if (eta) {
-      f.eta_hours = field(round2(eta.value), eta.range ? 0.75 : 0.85, line.text);
+      f.eta_hours = field(round2(eta.value), eta.range ? 0.75 : 0.85, line.say);
     } else if (clock) {
       let h = clock.value <= 7 ? clock.value + 12 : clock.value;
       const day = /\bkal\b/.test(line.lower) ? 1 : 0;
       let hrs = hoursUntilIst(now, h, day);
       if (hrs <= 0) hrs = hoursUntilIst(now, h, day + 1);
-      f.eta_hours = field(round2(hrs), 0.75, line.text);
+      f.eta_hours = field(round2(hrs), 0.75, line.say);
     } else {
       const named = NAMED_ETAS.find((e) => e.re.test(line.lower));
       if (named) {
@@ -207,15 +231,15 @@ export function extractQuote(lines, request = {}, { now = new Date() } = {}) {
           hrs = hoursUntilIst(now, named.hour, named.day);
           if (hrs <= 0) { hrs = 0.5; conf = 0.5; } // "shaam tak" said after the evening
         }
-        f.eta_hours = field(round2(Math.max(hrs, 0)), conf, line.text);
+        f.eta_hours = field(round2(Math.max(hrs, 0)), conf, line.say);
       } else if (ETA_EVASION.test(line.lower)) {
-        etaEvasion = line.text;
+        etaEvasion = line.say;
       }
     }
 
     // --- GST
     const g = gstInLine(line.lower);
-    if (g) f.gst_included = field(g.value, g.confidence, line.text);
+    if (g) f.gst_included = field(g.value, g.confidence, line.say);
   });
 
   // --- price: the last stated/confirmed price wins
@@ -236,7 +260,7 @@ export function extractQuote(lines, request = {}, { now = new Date() } = {}) {
   // --- snippets for fields the dealer dodged
   const answerTo = (re) => {
     const k = parsed.findIndex((l, idx) => !isDealer(l) && re.test(l.lower) && parsed[idx + 1] && isDealer(parsed[idx + 1]));
-    return k >= 0 ? parsed[k + 1].text : null;
+    return k >= 0 ? parsed[k + 1].say : null;
   };
   if (f.eta_hours.value == null) f.eta_hours.snippet = etaEvasion ?? answerTo(/\b(kab|delivery|time|kitni der)\b/);
   if (f.unit_price.value == null) f.unit_price.snippet = answerTo(/\b(rate|price|kitna|kitne|daam|keemat)\b/);
@@ -248,7 +272,7 @@ export function extractQuote(lines, request = {}, { now = new Date() } = {}) {
   if (pays.length) notes.unshift(`Payment: ${pays.join(' or ')}${/delivery pe|delivery par|on delivery/.test(all) ? ' on delivery' : ''}`);
   if (specMismatchSnippet) notes.push(`Offered a different spec: "${specMismatchSnippet}"`);
   const moq = parsed.find((l) => isDealer(l) && /\b(minimum|kam se kam|moq)\b/.test(l.lower));
-  if (moq) notes.push(`Minimum order: "${moq.text}"`);
+  if (moq) notes.push(`Minimum order: "${moq.say}"`);
 
   return finalizeQuote(f, notes, request);
 }

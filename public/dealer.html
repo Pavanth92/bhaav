@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#16201c">
+  <title>Bhaav Dealer</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Mukta:wght@400;600;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="dealer.css">
+</head>
+<body class="dealer-app">
+  <header class="bar">
+    <span class="wordmark">Bhaav <span class="wordmark-sub">Dealer</span></span>
+    <span id="presence" class="presence" data-on="false">Offline</span>
+  </header>
+
+  <main class="dlayout">
+    <!-- No ?d= : choose who you are -->
+    <section id="pick" class="dpanel" hidden>
+      <h1 class="dtitle">Which dealer are you?</h1>
+      <p class="muted">Open this page on the dealer's phone. Calls from buyers using Bhaav ring here, and you answer by speaking.</p>
+      <ul id="dealer-list" class="dealer-list"></ul>
+    </section>
+
+    <!-- Offline: one tap to unlock sound + microphone -->
+    <section id="offline" class="dpanel" hidden>
+      <p class="muted" id="me-area"></p>
+      <h1 class="dtitle" id="me-name"></h1>
+      <p>Calls from Bhaav will ring here. Answer, then reply in Hindi, Hinglish or English. Bhaav speaks its questions out loud.</p>
+      <button id="go-online" type="button" class="btn btn-primary btn-wide">Go online</button>
+      <p id="offline-note" class="muted"></p>
+    </section>
+
+    <!-- Online, idle -->
+    <section id="waiting" class="dpanel" hidden>
+      <h1 class="dtitle">Waiting for calls</h1>
+      <p class="muted">Keep this page open. It will ring when a buyer asks you for a part.</p>
+      <p id="last-call" class="muted"></p>
+    </section>
+
+    <!-- Ringing -->
+    <section id="ringing" class="dpanel ring" hidden aria-live="assertive">
+      <p class="ring-from" id="ring-from"></p>
+      <h1 class="ring-part" id="ring-part"></h1>
+      <p class="ring-qty" id="ring-qty"></p>
+      <p class="ring-req" id="ring-req"></p>
+      <div class="ring-actions">
+        <button id="answer" type="button" class="btn answer">Answer</button>
+        <button id="decline" type="button" class="btn decline">Decline</button>
+      </div>
+    </section>
+
+    <!-- In a call -->
+    <section id="incall" class="dpanel" hidden>
+      <div class="call-head">
+        <div>
+          <p class="muted" id="call-from"></p>
+          <h1 class="call-part" id="call-part"></h1>
+        </div>
+        <button id="hangup" type="button" class="btn decline btn-small">End call</button>
+      </div>
+      <ol id="convo" class="convo" aria-live="polite"></ol>
+      <p id="call-status" class="call-status" data-state="idle"></p>
+      <p id="interim" class="interim" hidden></p>
+      <div class="reply-row">
+        <button id="listen" type="button" class="btn btn-primary">Speak</button>
+        <form id="reply-form" class="reply-form">
+          <label for="reply-text" class="sr">Type your reply</label>
+          <input id="reply-text" autocomplete="off" placeholder="Or type: haan hai, 385 rupaye, GST alag">
+          <button type="submit" class="btn">Send</button>
+        </form>
+      </div>
+    </section>
+  </main>
+
+  <script src="dealer.js" type="module"></script>
+</body>
+</html>

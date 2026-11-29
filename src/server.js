@@ -6,6 +6,7 @@ import { openDb } from './db.js';
 import { loadConfig } from './config.js';
 import { createProvider, DemoProvider } from './calls/index.js';
 import { BolnaProvider } from './calls/bolna-provider.js';
+import { BrowserDealerProvider } from './calls/browser-dealer-provider.js';
 import { CallHub } from './calls/hub.js';
 import { parseRequest } from './core/parseRequest.js';
 import { matchDealer } from './core/matchDealer.js';
@@ -129,6 +130,7 @@ export function createApp({
       mode: config.mode,
       simulated: provider.mode === 'simulated',
       db: dbOk ? 'ok' : 'error',
+      dealerConsoles: provider instanceof BrowserDealerProvider ? provider.onlineDealers().length : null,
     });
   });
 
@@ -251,6 +253,64 @@ export function createApp({
       unsubscribe();
     });
   }));
+
+  // ---------------------------------------------------------------- dealer consoles (demo mode)
+  const consoleProvider = () => {
+    if (!(provider instanceof BrowserDealerProvider)) throw new BadRequest('Dealer consoles are off in this mode', 404);
+    return provider;
+  };
+  const dealerOr404 = (raw) => {
+    const id = idParam(raw, 'dealer id');
+    const dealer = db.prepare('SELECT id, name, area, language FROM dealers WHERE id = ?').get(id);
+    if (!dealer) throw new BadRequest('No such dealer', 404);
+    return dealer;
+  };
+  const consoleCallId = (raw) => {
+    if (!/^dc_[0-9a-f-]{36}$/.test(String(raw))) throw new BadRequest('call id is not valid');
+    return String(raw);
+  };
+
+  app.get('/api/dealers', (_req, res) => {
+    const online = new Set(provider instanceof BrowserDealerProvider ? provider.onlineDealers() : []);
+    const dealers = db.prepare('SELECT id, name, area FROM dealers ORDER BY id').all().map((d) => ({ ...d, online: online.has(d.id) }));
+    res.json({ dealers, consoles: provider instanceof BrowserDealerProvider });
+  });
+
+  // A dealer console's live connection: being connected is what makes the dealer "online".
+  app.get('/api/dealer/:dealerId/stream', h((req, res) => {
+    const p = consoleProvider();
+    const dealer = dealerOr404(req.params.dealerId);
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    const send = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`);
+    send('hello', { dealer });
+    const detach = p.attachConsole(dealer.id, send);
+    const heartbeat = setInterval(() => res.write(': ping\n\n'), 15000);
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      detach();
+    });
+  }));
+
+  for (const action of ['answer', 'decline', 'hangup', 'reply']) {
+    app.post(`/api/dealer/:dealerId/calls/:callId/${action}`, h((req, res) => {
+      const p = consoleProvider();
+      const dealer = dealerOr404(req.params.dealerId);
+      const callId = consoleCallId(req.params.callId);
+      const text = action === 'reply' ? optText(objBody(req), 'text', 500) ?? '' : null;
+      try {
+        if (action === 'reply') p.reply(dealer.id, callId, text);
+        else p[action](dealer.id, callId);
+      } catch (err) {
+        throw err.status ? new BadRequest(err.message, err.status) : err;
+      }
+      res.json({ ok: true });
+    }));
+  }
 
   app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
 

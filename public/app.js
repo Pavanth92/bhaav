@@ -17,7 +17,18 @@ const inr = (n) => {
   const whole = Number.isInteger(Number(n));
   return `₹${Number(n).toLocaleString('en-IN', { minimumFractionDigits: whole ? 0 : 2, maximumFractionDigits: 2 })}`;
 };
-const hours = (h) => (h == null ? null : h < 1 ? `${Math.round(h * 60)} min` : `${Number(h.toFixed(1))} h`);
+const hours = (h) => {
+  if (h == null) return null;
+  if (h < 1) return `${Math.round(h * 60)} min`;
+  if (h <= 4) return `${Number(h.toFixed(1))} h`;
+  // Long waits read better as a time: "by 6 pm", "by tomorrow 10 am".
+  const at = new Date(Date.now() + h * 3600000);
+  const fmt = (o) => at.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', ...o });
+  const dayOf = (d) => d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const days = Math.round((Date.parse(dayOf(at)) - Date.parse(dayOf(new Date()))) / 86400000);
+  const time = fmt({ hour: 'numeric', minute: at.getMinutes() ? '2-digit' : undefined }).toLowerCase();
+  return days <= 0 ? `by ${time}` : days === 1 ? `by tomorrow ${time}` : `by ${fmt({ day: 'numeric', month: 'short' })}`;
+};
 const FIELD_LABEL = { in_stock: 'Stock', qty: 'Quantity', unit_price: 'Price', gst_included: 'GST', eta_hours: 'ETA', brand: 'Brand', spec_match: 'Spec' };
 
 const state = {
@@ -358,7 +369,8 @@ function dealerNode(c) {
       ? el('details', {}, el('summary', {}, 'Call transcript'),
           el('ol', { class: 'transcript' }, c.lines.map((l) => el('li', {}, el('span', { class: 'who' }, l.speaker === 'agent' ? 'Bhaav: ' : 'Dealer: '), l.text))))
       : null,
-    (c.mode ?? state.mode) === 'simulated' ? el('span', { class: 'tag-sim' }, 'Simulated') : null,
+    (c.mode ?? state.mode) === 'simulated' ? el('span', { class: 'tag-sim' }, 'Simulated')
+      : c.mode === 'live' && state.mode === 'simulated' ? el('span', { class: 'tag-sim tag-console' }, 'Dealer console') : null,
   );
 }
 
@@ -426,7 +438,7 @@ function renderRanking() {
       el('td', { class: 'num c-landed landed' }, inr(q.landed_price)),
       el('td', { class: 'num c-eta' }, q.eta_hours != null ? hours(q.eta_hours) : '—'),
       el('td', { class: 'c-brand' }, q.brand || '—'),
-      el('td', { class: 'c-meta' }, [inr(q.unit_price) + '/pc', q.gst_included === true ? 'GST incl.' : q.gst_included === false ? '+18% GST' : 'GST ?', q.brand].filter(Boolean).join(', ')),
+      el('td', { class: 'c-meta' }, q.in_stock === false ? 'Out of stock' : [inr(q.unit_price) + '/pc', q.gst_included === true ? 'GST incl.' : q.gst_included === false ? '+18% GST' : 'GST ?', q.brand].filter(Boolean).join(', ')),
       el('td', { class: 'go' },
         orderedHere ? el('strong', {}, 'Ordered')
           : canOrder ? approveButton(q) : null),

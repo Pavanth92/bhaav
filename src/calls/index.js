@@ -1,5 +1,6 @@
 import { DemoProvider } from './demo-provider.js';
 import { BolnaProvider } from './bolna-provider.js';
+import { BrowserDealerProvider } from './browser-dealer-provider.js';
 
 /**
  * Pick the call provider for the resolved mode. config.mode is already 'demo' when
@@ -13,7 +14,9 @@ export function createProvider(config, env = process.env) {
       fromPhoneNumber: env.BOLNA_FROM_PHONE_NUMBER,
     });
   }
-  return new DemoProvider();
+  // Default without keys: dealers can answer on /dealer.html; the rest are simulated.
+  if (env.DEALER_CONSOLES === 'off') return new DemoProvider();
+  return new BrowserDealerProvider();
 }
 
-export { DemoProvider, BolnaProvider };
+export { DemoProvider, BolnaProvider, BrowserDealerProvider };
