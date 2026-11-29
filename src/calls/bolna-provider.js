@@ -12,6 +12,7 @@
 // Agent setup (done once in the Bolna dashboard, not by this code):
 //   - The agent prompt can use these per-call variables, which we send in user_data:
 //       {dealer_name} {part_no} {brand} {qty} {needed_by} {area} {request_text} {request_id}
+//       {purpose} {confirmed_unit_price} {confirmed_gst_included} {confirmed_eta_hours}
 //   - Set the agent's webhook_url to  <PUBLIC_BASE_URL>/api/webhooks/bolna?token=<BOLNA_WEBHOOK_TOKEN>
 //     (Extractions tab in the dashboard, or agent_config.webhook_url via PATCH /v2/agent/{agent_id}).
 
@@ -83,6 +84,14 @@ export class BolnaProvider extends CallProvider {
         area: request.area ?? '',
         request_text: request.raw_text,
         request_id: request.id,
+        // 'quote' = ask stock/price/ETA; 'confirm' = place the order agreed in the quote call.
+        // TODO(bolna): one agent prompt must branch on {purpose}, or use a second agent for
+        // confirmations. Bolna documents per-call variables, not per-call prompts.
+        // https://www.bolna.ai/docs/prompting/using-context
+        purpose: request.purpose ?? 'quote',
+        confirmed_unit_price: request.quote?.unit_price ?? '',
+        confirmed_gst_included: request.quote?.gst_included ?? '',
+        confirmed_eta_hours: request.quote?.eta_hours ?? '',
       },
     };
     if (this.#fromPhoneNumber) body.from_phone_number = toE164(this.#fromPhoneNumber);

@@ -2,37 +2,104 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#2E6A55">
   <title>Bhaav</title>
-  <style>
-    :root { --bg: #f7f5f0; --fg: #1d1d1b; --muted: #6b6a66; --accent: #b4541c; --badge: #fde9c8; }
-    @media (prefers-color-scheme: dark) {
-      :root { --bg: #161614; --fg: #ecebe6; --muted: #a09f99; --accent: #f08a4b; --badge: #4a3418; }
-    }
-    * { box-sizing: border-box; }
-    body { margin: 0; font: 16px/1.5 system-ui, sans-serif; background: var(--bg); color: var(--fg); }
-    main { max-width: 40rem; margin: 0 auto; padding: 2rem 1rem; }
-    h1 { margin: 0 0 .25rem; color: var(--accent); }
-    p { color: var(--muted); }
-    .badge { display: inline-block; padding: .1rem .5rem; border-radius: .25rem; background: var(--badge); font-size: .85rem; font-weight: 600; }
-  </style>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Mukta:wght@400;600;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="app.css">
 </head>
 <body>
-  <main>
-    <h1>Bhaav</h1>
-    <p>Bol do kaunsa part chahiye. We call your dealers and bring back stock, price and ETA.</p>
-    <p>Status: <span id="status">checking…</span> <span id="mode" class="badge" hidden></span></p>
+  <header class="bar">
+    <span class="wordmark">Bhaav</span>
+    <span id="sim-badge" class="sim" hidden title="Demo mode: dealers and calls are simulated. No real phone calls are made.">
+      <strong>SIMULATED</strong><span class="sim-note">Demo dealers, no real calls</span>
+    </span>
+  </header>
+
+  <main class="layout">
+    <section class="panel ask" aria-labelledby="ask-title">
+      <h1 id="ask-title" class="ask-title">Kaunsa part chahiye?</h1>
+      <p id="ask-hint" class="ask-hint">Press and speak. Hindi, Hinglish or English.</p>
+
+      <div class="mic-wrap">
+        <button id="mic" class="mic" type="button" aria-pressed="false" aria-describedby="mic-status">
+          <svg viewBox="0 0 24 24" aria-hidden="true" width="44" height="44"><path fill="currentColor" d="M12 15a3.5 3.5 0 0 0 3.5-3.5v-6a3.5 3.5 0 1 0-7 0v6A3.5 3.5 0 0 0 12 15Zm6-3.5a1 1 0 1 0-2 0 4 4 0 0 1-8 0 1 1 0 1 0-2 0 6 6 0 0 0 5 5.91V20H8.5a1 1 0 1 0 0 2h7a1 1 0 1 0 0-2H13v-2.59A6 6 0 0 0 18 11.5Z"/></svg>
+          <span class="mic-label">Speak</span>
+        </button>
+        <div class="lang" role="group" aria-label="Voice language">
+          <button type="button" data-lang="hi-IN" aria-pressed="true">हिंदी</button>
+          <button type="button" data-lang="en-IN" aria-pressed="false">English</button>
+        </div>
+      </div>
+      <article id="order" class="order" hidden aria-live="polite"></article>
+      <p id="mic-status" class="mic-status" aria-live="polite"></p>
+      <p id="heard" class="heard" aria-live="polite" hidden></p>
+
+      <details id="type-box" class="type-box">
+        <summary>Type instead</summary>
+        <form id="type-form">
+          <label for="type-input" class="sr">What part do you need?</label>
+          <textarea id="type-input" rows="3" placeholder="Line 2 ki motor ka bearing gaya, SKF 6205 2RS chahiye, do piece, aaj hi"></textarea>
+          <button type="submit" class="btn" id="type-submit">Read request</button>
+        </form>
+      </details>
+
+      <article id="request-card" class="job" hidden aria-labelledby="job-part">
+        <div class="job-head">
+          <div>
+            <p class="job-cat" id="job-cat"></p>
+            <h2 class="job-part" id="job-part"></h2>
+            <p class="job-desc" id="job-desc"></p>
+          </div>
+          <button type="button" id="edit-btn" class="link-btn">Edit</button>
+        </div>
+        <dl class="job-grid" id="job-view">
+          <div><dt>Brand</dt><dd id="v-brand"></dd></div>
+          <div><dt>Quantity</dt><dd id="v-qty"></dd></div>
+          <div><dt>Needed by</dt><dd id="v-when"></dd></div>
+          <div><dt>Area</dt><dd id="v-area"></dd></div>
+        </dl>
+        <p class="job-raw" id="v-raw"></p>
+        <form id="job-edit" class="job-edit" hidden>
+          <label>Part number <input name="part_no" autocomplete="off"></label>
+          <label>Brand <input name="brand" autocomplete="off"></label>
+          <label>Quantity <input name="qty" type="number" min="1" step="1" inputmode="numeric"></label>
+          <label>Needed by <input name="needed_by" type="datetime-local"></label>
+          <label class="wide">Area <input name="area" autocomplete="off"></label>
+          <div class="wide row">
+            <button type="submit" class="btn">Save</button>
+            <button type="button" class="link-btn" id="edit-cancel">Cancel</button>
+          </div>
+        </form>
+        <p id="job-missing" class="warn" hidden></p>
+        <button type="button" id="call-btn" class="btn btn-primary btn-wide">Call dealers</button>
+      </article>
+
+    </section>
+
+    <section class="panel results" id="results" hidden aria-labelledby="results-title">
+      <div class="results-head">
+        <h2 id="results-title">Dealers</h2>
+        <p id="results-sub" class="muted"></p>
+      </div>
+      <ol id="dealers" class="dealers"></ol>
+
+      <div id="compare" class="compare" hidden>
+        <h2>Compare</h2>
+        <p class="muted" id="compare-note">Exact part first, then in stock, then fastest, then cheapest landed cost (GST added at 18% where it isn't included).</p>
+        <table class="ranks">
+          <thead>
+            <tr><th scope="col">#</th><th scope="col">Dealer</th><th scope="col">Price / pc</th><th scope="col">GST</th><th scope="col">Landed cost</th><th scope="col">ETA</th><th scope="col">Brand</th><th scope="col"><span class="sr">Order</span></th></tr>
+          </thead>
+          <tbody id="ranks"></tbody>
+        </table>
+        <p id="approve-hint" class="approve-hint"></p>
+      </div>
+    </section>
   </main>
-  <script>
-    fetch('/api/health')
-      .then((r) => r.json())
-      .then((h) => {
-        document.getElementById('status').textContent = h.status;
-        const m = document.getElementById('mode');
-        m.textContent = h.simulated ? 'Simulated' : 'Live';
-        m.hidden = false;
-      })
-      .catch(() => { document.getElementById('status').textContent = 'server unreachable'; });
-  </script>
+
+  <script src="app.js" type="module"></script>
 </body>
 </html>

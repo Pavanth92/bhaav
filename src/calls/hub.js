@@ -4,6 +4,7 @@
 import { dealerFromRow } from '../db.js';
 import { extractQuote } from '../core/extractQuote.js';
 import { rank } from '../core/rank.js';
+import { purchaseOrderText, waLink } from '../core/po.js';
 
 const STATUS_FOR_OUTCOME = { completed: 'completed', no_answer: 'no_answer', failed: 'failed' };
 const b = (v) => (v === true ? 1 : v === false ? 0 : null);
@@ -45,6 +46,9 @@ export class CallHub {
          JOIN calls c ON c.id = q.call_id JOIN dealers d ON d.id = c.dealer_id
          WHERE c.request_id = ? ORDER BY q.id`
       ),
+      dealer: db.prepare('SELECT * FROM dealers WHERE id = ?'),
+      order: db.prepare('SELECT * FROM orders WHERE id = ?'),
+      setOrderStatus: db.prepare('UPDATE orders SET status = ? WHERE id = ?'),
       callsForRequest: db.prepare(
         `SELECT c.id AS call_id, c.status, c.mode, d.id AS dealer_id, d.name AS dealer_name, d.area
          FROM calls c JOIN dealers d ON d.id = c.dealer_id WHERE c.request_id = ? ORDER BY c.id`
@@ -89,6 +93,33 @@ export class CallHub {
     );
   }
 
+  /** Place the confirmation call for an approved order. Resolves once the call has started. */
+  async startConfirmation({ orderId, requestId, dealerId, quote }) {
+    const request = this.#sql.request.get(requestId);
+    const dealer = dealerFromRow(this.#sql.dealer.get(dealerId));
+    const callId = Number(this.#sql.insertCall.run(requestId, dealerId, this.#provider.mode).lastInsertRowid);
+    const ctx = { requestId, callId, dealer, purpose: 'confirm', orderId, quote };
+    this.#publish(requestId, 'confirming', { callId, orderId, ...this.#dealerInfo(dealer), purpose: 'confirm' });
+    try {
+      const providerCallId = await this.#provider.startCall(dealer, { ...request, purpose: 'confirm', quote });
+      this.#sql.setProviderId.run(providerCallId, callId);
+      this.#byProviderId.set(providerCallId, ctx);
+    } catch (err) {
+      this.#finish(ctx, { outcome: 'failed', reason: err.message, at: new Date().toISOString() });
+    }
+  }
+
+  /** Order + PO text + WhatsApp link. */
+  orderDetails(orderId) {
+    const order = this.#sql.order.get(orderId);
+    if (!order) return null;
+    const request = this.#sql.request.get(order.request_id);
+    const dealer = dealerFromRow(this.#sql.dealer.get(order.dealer_id));
+    const quote = this.ranking(order.request_id).ranked.find((q) => q.dealer_id === order.dealer_id) ?? {};
+    const poText = purchaseOrderText({ orderId, request, dealer, quote, simulated: this.#provider.mode === 'simulated' });
+    return { order, dealer: this.#dealerInfo(dealer), poText, waLink: waLink(dealer.phone, poText) };
+  }
+
   /** Current call rows for a request (used when there's no in-memory history, e.g. after restart). */
   snapshot(requestId) {
     return this.#sql.callsForRequest.all(requestId);
@@ -123,7 +154,7 @@ export class CallHub {
     const ctx = this.#lookup(ev.callId);
     if (!ctx) return; // event for a call we don't know about
     const { requestId, callId, dealer } = ctx;
-    const base = { callId, ...this.#dealerInfo(dealer), at: ev.at };
+    const base = { callId, ...this.#dealerInfo(dealer), at: ev.at, purpose: ctx.purpose ?? 'quote' };
 
     if (type === 'ringing') {
       this.#sql.setStatus.run('ringing', callId);
@@ -141,9 +172,20 @@ export class CallHub {
     }
   }
 
-  #finish({ requestId, callId, dealer }, ev) {
+  #finish(ctx, ev) {
+    const { requestId, callId, dealer } = ctx;
     const status = STATUS_FOR_OUTCOME[ev.outcome] ?? 'failed';
     this.#sql.ended.run(status, ev.at, callId);
+
+    if (ctx.purpose === 'confirm') {
+      // Order is confirmed only if the dealer picked up and agreed; the PO link is offered either way.
+      if (ev.outcome === 'completed') this.#sql.setOrderStatus.run('confirmed', ctx.orderId);
+      this.#publish(requestId, 'ended', {
+        callId, ...this.#dealerInfo(dealer), at: ev.at, outcome: ev.outcome, reason: ev.reason ?? null, quote: null, purpose: 'confirm',
+      });
+      this.#publish(requestId, 'order', { ...this.orderDetails(ctx.orderId), confirmCall: ev.outcome });
+      return;
+    }
     let quoteId = null;
     // Providers may hand over a structured quote; otherwise read it out of the transcript.
     let q = ev.quote ?? null;
@@ -162,7 +204,7 @@ export class CallHub {
     }
     this.#publish(requestId, 'ended', {
       callId, ...this.#dealerInfo(dealer), at: ev.at, outcome: ev.outcome, reason: ev.reason ?? null,
-      quote: q ? { id: quoteId, ...q } : null,
+      quote: q ? { id: quoteId, ...q } : null, purpose: 'quote',
     });
     const left = (this.#open.get(requestId) ?? 1) - 1;
     this.#open.set(requestId, left);

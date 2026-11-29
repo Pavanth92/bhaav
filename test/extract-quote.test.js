@@ -173,3 +173,9 @@ test('every verify entry carries its field confidence', () => {
   const q = extractQuote(buildScript('incomplete_no_eta', REQ).lines, REQ);
   for (const v of q.evidence.verify) assert.ok(v.confidence < VERIFY_THRESHOLD);
 });
+
+test('no brand requested and none named: brand is not flagged', () => {
+  const q = extractQuote([D('Haan hai. 400 rupaye, GST alag. Do ghante.')], { part_no: 'LC1D18M7', qty: 1 });
+  assert.equal(q.brand, null);
+  assert.ok(!q.evidence.verify.some((v) => v.field === 'brand'));
+});

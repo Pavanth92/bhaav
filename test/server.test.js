@@ -32,7 +32,7 @@ test('GET / serves the main screen', async () => {
 });
 
 test('config defaults: no env means demo on port 3000', () => {
-  assert.deepEqual(loadConfig({}), { port: 3000, mode: 'demo', requested: 'demo', missing: [], bolnaWebhookToken: null });
+  assert.deepEqual(loadConfig({}), { port: 3000, mode: 'demo', requested: 'demo', missing: [], bolnaWebhookToken: null, buyerArea: 'Peenya, Bengaluru' });
 });
 
 test('MODE=live with missing keys falls back to demo and lists them', () => {
@@ -129,4 +129,65 @@ test('stream for unknown request is 404', async () => {
 test('Bolna webhook is rejected in demo mode', async () => {
   const res = await fetch(`${base}/api/webhooks/bolna`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"id":"x","status":"ringing"}' });
   assert.equal(res.status, 404);
+});
+
+const postJson = (path, body) => fetch(`${base}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
+test('POST /api/parse returns a draft request with the default area', async () => {
+  const res = await postJson('/api/parse', { text: 'SKF 6205 2RS do piece aaj hi' });
+  assert.equal(res.status, 200);
+  const d = await res.json();
+  assert.equal(d.part_no, '6205-2RS');
+  assert.equal(d.qty, 2);
+  assert.equal(d.area, 'Peenya, Bengaluru');
+  assert.equal((await postJson('/api/parse', {})).status, 400);
+});
+
+test('approve by voice -> confirmation call -> order with WhatsApp link', async () => {
+  const { id, stream } = await (await postJson('/api/requests', { raw_text: 'SKF 6205 2RS do piece', part_no: '6205-2RS', brand: 'SKF', qty: 2 })).json();
+  await readStream(`${base}${stream}`); // wait for all quote calls + ranking
+  const { request, ranking } = await (await fetch(`${base}/api/requests/${id}`)).json();
+  assert.equal(request.id, id);
+  const top = ranking.topPick;
+
+  const bad = await postJson(`/api/requests/${id}/approve`, { utterance: 'kuch bhi' });
+  assert.equal(bad.status, 422);
+  assert.ok((await bad.json()).options.length > 0);
+
+  const res = await postJson(`/api/requests/${id}/approve`, { utterance: 'pehle wale se le lo' });
+  assert.equal(res.status, 201);
+  const approved = await res.json();
+  assert.equal(approved.dealerId, top.dealer_id);
+  assert.equal(approved.how, 'top_pick');
+
+  assert.equal((await postJson(`/api/requests/${id}/approve`, { dealer_id: top.dealer_id })).status, 409);
+
+  // wait for the order event
+  const events = await new Promise((resolve, reject) => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => { ctrl.abort(); reject(new Error('timeout')); }, 3000);
+    (async () => {
+      const r = await fetch(`${base}${stream}`, { signal: ctrl.signal });
+      let buf = '';
+      const dec = new TextDecoder();
+      for await (const chunk of r.body) {
+        buf += dec.decode(chunk, { stream: true });
+        if (buf.includes('event: order')) { clearTimeout(timer); ctrl.abort(); return resolve(buf); }
+      }
+    })().catch(() => {});
+  });
+  const orderData = JSON.parse(/event: order\ndata: (.+)/.exec(events)[1]);
+  assert.equal(orderData.order.status, 'confirmed');
+  assert.match(orderData.waLink, /^https:\/\/wa\.me\/91000000000\d\?text=/);
+  assert.match(orderData.poText, /SIMULATED DEMO ORDER/);
+
+  const order = await (await fetch(`${base}/api/orders/${approved.orderId}`)).json();
+  assert.equal(order.order.status, 'confirmed');
+});
+
+test('approve validates input', async () => {
+  const { id } = await (await postJson('/api/requests', { raw_text: 'x' })).json();
+  assert.equal((await postJson(`/api/requests/${id}/approve`, {})).status, 400);
+  assert.equal((await postJson(`/api/requests/${id}/approve`, { dealer_id: 99 })).status, 400);
+  assert.equal((await postJson('/api/requests/99999/approve', { dealer_id: 1 })).status, 404);
 });

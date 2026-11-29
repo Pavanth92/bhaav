@@ -127,6 +127,21 @@ export function buildScript(scenario, request) {
         },
       };
 
+    case 'confirm': {
+      // Confirmation call after the buyer approves. request.quote holds what was agreed.
+      const q = request.quote ?? {};
+      const price = q.unit_price != null ? `, ${q.unit_price} rupaye per piece${q.gst_included ? ' GST ke saath' : q.gst_included === false ? ' plus GST' : ''}` : '';
+      const eta = q.eta_hours != null ? `${q.eta_hours} ghante mein` : 'jitna jaldi ho sake';
+      return {
+        lines: [
+          A(`Namaste ji, Bhaav se phir se. ${label}, ${qw} piece${price}. Order confirm kar rahe hain, ${eta} bhej dijiye. PO WhatsApp pe aa raha hai.`),
+          D('Theek hai ji, order confirm. Abhi pack karke bhejta hoon.'),
+          A('Dhanyavaad ji.'),
+        ],
+        expected: null,
+      };
+    }
+
     default:
       throw new Error(`Unknown demo scenario: ${scenario}`);
   }
@@ -204,7 +219,8 @@ export class DemoProvider extends CallProvider {
 
   async startCall(dealer, request) {
     const callId = `sim_${randomUUID()}`;
-    const plan = planCall(this.scenarioFor(dealer), request, {
+    const scenario = request.purpose === 'confirm' ? 'confirm' : this.scenarioFor(dealer);
+    const plan = planCall(scenario, request, {
       rng: this.#rng,
       minDelayMs: this.#opts.minDelayMs,
       maxDelayMs: this.#opts.maxDelayMs,

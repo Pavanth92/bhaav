@@ -22,5 +22,6 @@ export function loadConfig(env = process.env) {
     port: Number.isFinite(port) ? port : 3000,
     ...resolveMode(env),
     bolnaWebhookToken: env.BOLNA_WEBHOOK_TOKEN?.trim() || null,
+    buyerArea: env.BUYER_AREA?.trim() || 'Peenya, Bengaluru',
   };
 }

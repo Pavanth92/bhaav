@@ -13,7 +13,7 @@
 //     quote are listed in evidence.verify and set needs_verify = true.
 
 import { tokenize, findNumbers } from './hindiNumbers.js';
-import { PARTS } from '../seed-data.js';
+import { KNOWN_BRANDS } from './brands.js';
 
 export const VERIFY_THRESHOLD = 0.7;
 const IST_OFFSET_MIN = 330;
@@ -32,15 +32,7 @@ const FILLERS = new Set(['hi', 'bas', 'sirf', 'only', 'lagbhag', 'around', 'appr
 const CORRECTION = /\b(nahi|nahin|sorry|matlab|i mean|actually|galti)\b/;
 const AFFIRM = /^\W*(haan|han|haa|ha|ji|jee|yes|sahi|correct|bilkul|theek|thik|done)\b/i;
 
-const KNOWN_BRANDS = (() => {
-  const names = new Set(PARTS.flatMap((p) => p.common_brands));
-  for (const extra of ['NBC', 'ZKL', 'Koyo', 'NACHI', 'L&T', 'ABB', 'Schneider', 'Siemens', 'Lauritz Knudsen', 'Havells', 'C&S', 'Dunlop', 'Bando']) names.add(extra);
-  return [...names].map((name) => {
-    const short = name.replace(/\s*\(.*\)$/, '').replace(/ Electric$/, '');
-    const esc = short.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/&/g, '\\s*&\\s*');
-    return { name: short, re: new RegExp(`(^|[^a-z])${esc.toLowerCase()}([^a-z]|$)`, 'i') };
-  });
-})();
+
 
 const norm = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
 const round2 = (n) => Math.round(n * 100) / 100;
@@ -268,8 +260,10 @@ export function extractQuote(lines, request = {}, { now = new Date() } = {}) {
   if (moq) notes.push(`Minimum order: "${moq.text}"`);
 
   // --- which fields matter for this quote
+  // Brand only matters if the buyer asked for one or the dealer named one.
+  const inStockFields = Object.keys(f).filter((k) => k !== 'brand' || request.brand || f.brand.value != null);
   const relevant =
-    f.in_stock.value === true ? Object.keys(f)
+    f.in_stock.value === true ? inStockFields
       : f.in_stock.value === false ? ['in_stock', ...(f.eta_hours.value != null ? ['eta_hours'] : [])]
         : ['in_stock'];
   const verify = relevant

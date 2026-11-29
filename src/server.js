@@ -7,6 +7,8 @@ import { loadConfig } from './config.js';
 import { createProvider } from './calls/index.js';
 import { BolnaProvider } from './calls/bolna-provider.js';
 import { CallHub } from './calls/hub.js';
+import { parseRequest } from './core/parseRequest.js';
+import { matchDealer } from './core/matchDealer.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = join(here, '..', 'public');
@@ -37,6 +39,64 @@ export function createApp({ db, config, provider = createProvider(config), hub =
       simulated: provider.mode === 'simulated',
       db: dbOk ? 'ok' : 'error',
     });
+  });
+
+  // What the buyer said -> a draft request for the card. Nothing is stored yet.
+  app.post('/api/parse', (req, res) => {
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    if (!text || text.length > 1000) return res.status(400).json({ error: 'text is required (max 1000 chars)' });
+    res.json(parseRequest(text, { defaultArea: config.buyerArea }));
+  });
+
+  app.get('/api/requests/:id', (req, res) => {
+    const id = Number(req.params.id);
+    const request = Number.isInteger(id) ? db.prepare('SELECT * FROM requests WHERE id = ?').get(id) : null;
+    if (!request) return res.status(404).json({ error: 'no such request' });
+    const order = db.prepare("SELECT id FROM orders WHERE request_id = ? AND status != 'cancelled' ORDER BY id DESC").get(id);
+    res.json({ request, ranking: hub.ranking(id), order: order ? hub.orderDetails(order.id) : null, mode: provider.mode });
+  });
+
+  // Buyer approves a dealer by tap ({ dealer_id }) or by voice ({ utterance: "Kalpavriksha se le lo" }).
+  // Creates the order, places the confirmation call; the PO link arrives on the stream as 'order'.
+  app.post('/api/requests/:id/approve', (req, res) => {
+    const id = Number(req.params.id);
+    const request = Number.isInteger(id) ? db.prepare('SELECT * FROM requests WHERE id = ?').get(id) : null;
+    if (!request) return res.status(404).json({ error: 'no such request' });
+
+    const { ranked, topPick } = hub.ranking(id);
+    const candidates = ranked.map((q) => ({ id: q.dealer_id, name: q.dealer_name }));
+    let dealerId = null;
+    let how = 'tap';
+    if (req.body?.dealer_id != null) {
+      dealerId = Number(req.body.dealer_id);
+      if (!candidates.some((c) => c.id === dealerId)) return res.status(400).json({ error: 'That dealer has no quote for this request' });
+    } else if (typeof req.body?.utterance === 'string' && req.body.utterance.trim()) {
+      const m = matchDealer(req.body.utterance, candidates, { topPickId: topPick?.dealer_id });
+      if (!m) {
+        return res.status(422).json({
+          error: 'Could not tell which dealer you meant. Say the dealer name, e.g. "Kalpavriksha se le lo".',
+          heard: req.body.utterance, options: candidates.map((c) => c.name),
+        });
+      }
+      dealerId = m.dealerId;
+      how = m.how;
+    } else {
+      return res.status(400).json({ error: 'Send dealer_id or utterance' });
+    }
+
+    const existing = db.prepare("SELECT id FROM orders WHERE request_id = ? AND status != 'cancelled'").get(id);
+    if (existing) return res.status(409).json({ error: 'This request already has an order', orderId: existing.id });
+
+    const quote = ranked.find((q) => q.dealer_id === dealerId);
+    const orderId = Number(db.prepare('INSERT INTO orders (request_id, dealer_id) VALUES (?, ?)').run(id, dealerId).lastInsertRowid);
+    hub.startConfirmation({ orderId, requestId: id, dealerId, quote }).catch((err) => console.error(`order ${orderId}: ${err.message}`));
+    res.status(201).json({ orderId, dealerId, dealerName: quote.dealer_name, how, mode: provider.mode });
+  });
+
+  app.get('/api/orders/:id', (req, res) => {
+    const details = hub.orderDetails(Number(req.params.id));
+    if (!details) return res.status(404).json({ error: 'no such order' });
+    res.json(details);
   });
 
   // Create a part request and start calling dealers. Parsing raw_text comes later;

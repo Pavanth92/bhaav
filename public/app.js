@@ -1,0 +1,542 @@
+// Bhaav front end. Plain JS, no build step.
+
+const $ = (sel) => document.querySelector(sel);
+const el = (tag, props = {}, ...kids) => {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'class') n.className = v;
+    else if (k === 'dataset') Object.assign(n.dataset, v);
+    else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
+    else if (v !== false && v != null) n.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) n.append(kid);
+  return n;
+};
+const inr = (n) => {
+  if (n == null) return '—';
+  const whole = Number.isInteger(Number(n));
+  return `₹${Number(n).toLocaleString('en-IN', { minimumFractionDigits: whole ? 0 : 2, maximumFractionDigits: 2 })}`;
+};
+const hours = (h) => (h == null ? null : h < 1 ? `${Math.round(h * 60)} min` : `${Number(h.toFixed(1))} h`);
+const FIELD_LABEL = { in_stock: 'Stock', qty: 'Quantity', unit_price: 'Price', gst_included: 'GST', eta_hours: 'ETA', brand: 'Brand', spec_match: 'Spec' };
+
+const state = {
+  mode: null,          // 'simulated' | 'live'
+  draft: null,         // parsed request before calling
+  requestId: null,
+  dealers: new Map(),  // callId -> dealer card state (quote calls only)
+  ranking: null,
+  order: null,
+  confirming: null,
+  micMode: 'request',  // 'request' | 'approve' | 'off'
+  lang: 'hi-IN',
+  source: null,
+};
+
+// ---------------------------------------------------------------- API
+async function api(path, body) {
+  const res = await fetch(path, body === undefined ? {} : {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(json.error || `Request failed (${res.status})`), { status: res.status, body: json });
+  return json;
+}
+
+// ---------------------------------------------------------------- speech
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let recognizer = null;
+
+function setStatus(text) { $('#mic-status').textContent = text; }
+function setHeard(text) { const h = $('#heard'); h.hidden = !text; h.textContent = text || ''; }
+
+function setLang(lang) {
+  state.lang = lang;
+  document.querySelectorAll('.lang button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.lang === lang)));
+}
+
+function stopListening() {
+  if (recognizer) { recognizer.onend = null; try { recognizer.abort(); } catch {} }
+  recognizer = null;
+  $('#mic').setAttribute('aria-pressed', 'false');
+  $('#mic .mic-label').textContent = 'Speak';
+}
+
+function listen() {
+  if (!SR) return;
+  if (recognizer) return stopListening();
+  const r = new SR();
+  recognizer = r;
+  r.lang = state.lang;
+  r.interimResults = true;
+  r.maxAlternatives = 1;
+  let finalText = '';
+  $('#mic').setAttribute('aria-pressed', 'true');
+  $('#mic .mic-label').textContent = 'Listening';
+  setStatus(state.lang === 'hi-IN' ? 'Sun rahe hain… bolna shuru kariye.' : 'Listening… start speaking.');
+
+  r.onresult = (e) => {
+    let interim = '';
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const t = e.results[i][0].transcript;
+      if (e.results[i].isFinal) finalText += t; else interim += t;
+    }
+    setHeard((finalText + interim).trim());
+  };
+  r.onerror = (e) => {
+    if (e.error === 'language-not-supported' && state.lang === 'hi-IN') {
+      setLang('en-IN');
+      stopListening();
+      setStatus('Hindi voice isn’t available in this browser. Switched to English (India).');
+      return listen();
+    }
+    stopListening();
+    const msg = {
+      'not-allowed': 'Microphone is blocked. Allow microphone access, or type instead.',
+      'service-not-allowed': 'Microphone is blocked. Allow microphone access, or type instead.',
+      'no-speech': 'Didn’t hear anything. Press the button and speak again.',
+      'audio-capture': 'No microphone found. Type instead.',
+      network: 'Voice needs an internet connection. Type instead.',
+    }[e.error] || `Voice stopped (${e.error}). Type instead.`;
+    setStatus(msg);
+    if (e.error !== 'no-speech') $('#type-box').open = true;
+  };
+  r.onend = () => {
+    stopListening();
+    const text = finalText.trim();
+    if (!text) return;
+    setStatus('');
+    handleSpeech(text);
+  };
+  try { r.start(); } catch (err) { stopListening(); setStatus(`Couldn’t start the microphone: ${err.message}`); }
+}
+
+function handleSpeech(text) {
+  if (state.micMode === 'approve') approveByVoice(text);
+  else readRequest(text);
+}
+
+// ---------------------------------------------------------------- request card
+async function readRequest(text) {
+  setHeard(text);
+  setStatus('Reading your request…');
+  try {
+    state.draft = await api('/api/parse', { text });
+    setStatus('');
+    renderDraft();
+    $('#request-card').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  } catch (err) {
+    setStatus(err.message);
+  }
+}
+
+function whenLabel(d) {
+  if (!d.needed_by) return null;
+  const dt = new Date(d.needed_by);
+  const time = dt.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
+  const day = dt.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' });
+  return `${d.needed_by_label ? d.needed_by_label + ', ' : ''}${day}, ${time}`;
+}
+
+function renderDraft() {
+  const d = state.draft;
+  const card = $('#request-card');
+  card.hidden = false;
+  // The card now shows what was heard; don't repeat it above.
+  setHeard('');
+  $('#type-box').open = false;
+  $('#type-input').value = '';
+  $('#job-cat').textContent = [d.category ? d.category.replace(/s$/, '') : 'Part', d.machine_context].filter(Boolean).join(' · ');
+  $('#job-part').textContent = d.part_no || 'Part number missing';
+  $('#job-desc').textContent = d.description || '';
+  const set = (id, value, empty) => {
+    const n = $(id);
+    n.textContent = value ?? empty;
+    n.classList.toggle('empty', value == null);
+  };
+  set('#v-brand', d.brand, 'Any brand');
+  set('#v-qty', d.qty != null ? `${d.qty} pcs` : null, 'Not said');
+  set('#v-when', whenLabel(d), 'Not said');
+  set('#v-area', d.area, 'Not set');
+  $('#v-brand').classList.remove('empty');
+  $('#v-raw').textContent = d.raw_text;
+  const missing = (d.missing || []).filter((k) => k !== 'needed_by');
+  const m = $('#job-missing');
+  m.hidden = missing.length === 0;
+  m.textContent = missing.length ? `Add the ${missing.map((k) => ({ part_no: 'part number', qty: 'quantity' }[k] || k)).join(' and ')} before calling. Tap Edit.` : '';
+  $('#call-btn').disabled = !d.part_no || state.requestId != null;
+  $('#edit-btn').hidden = state.requestId != null;
+}
+
+function toLocalInput(iso) {
+  if (!iso) return '';
+  const dt = new Date(iso);
+  const ist = new Date(dt.getTime() + 330 * 60000);
+  return ist.toISOString().slice(0, 16);
+}
+
+function openEdit() {
+  const f = $('#job-edit');
+  const d = state.draft;
+  f.part_no.value = d.part_no ?? '';
+  f.brand.value = d.brand ?? '';
+  f.qty.value = d.qty ?? '';
+  f.needed_by.value = toLocalInput(d.needed_by);
+  f.area.value = d.area ?? '';
+  f.hidden = false;
+  $('#job-view').hidden = true;
+  $('#edit-btn').hidden = true;
+  f.part_no.focus();
+}
+
+function closeEdit() {
+  $('#job-edit').hidden = true;
+  $('#job-view').hidden = false;
+  $('#edit-btn').hidden = false;
+}
+
+function saveEdit(e) {
+  e.preventDefault();
+  const f = e.target;
+  const d = state.draft;
+  d.part_no = f.part_no.value.trim() || null;
+  d.brand = f.brand.value.trim() || null;
+  const q = Number.parseInt(f.qty.value, 10);
+  d.qty = Number.isInteger(q) && q > 0 ? q : null;
+  d.needed_by = f.needed_by.value ? `${f.needed_by.value}:00+05:30` : null;
+  d.needed_by_label = null;
+  d.area = f.area.value.trim() || null;
+  d.missing = ['part_no', 'qty', 'needed_by'].filter((k) => d[k] == null);
+  closeEdit();
+  renderDraft();
+}
+
+async function callDealers() {
+  const d = state.draft;
+  const btn = $('#call-btn');
+  btn.disabled = true;
+  btn.textContent = 'Calling dealers…';
+  try {
+    const r = await api('/api/requests', {
+      raw_text: d.raw_text, part_no: d.part_no, brand: d.brand, qty: d.qty, needed_by: d.needed_by, area: d.area,
+    });
+    state.requestId = r.id;
+    setMode(r.mode);
+    history.replaceState(null, '', `#r=${r.id}`);
+    renderDraft();
+    openStream(r.id);
+  } catch (err) {
+    btn.disabled = false;
+    btn.textContent = 'Call dealers';
+    $('#job-missing').hidden = false;
+    $('#job-missing').textContent = err.message;
+  }
+}
+
+// ---------------------------------------------------------------- stream
+function openStream(id) {
+  state.source?.close();
+  const src = new EventSource(`/api/requests/${id}/stream`);
+  state.source = src;
+  $('#results').hidden = false;
+  const on = (type, fn) => src.addEventListener(type, (e) => fn(JSON.parse(e.data)));
+
+  on('calls', (d) => {
+    for (const c of d.calls) state.dealers.set(c.callId, { ...c, state: 'queued', lines: [], quote: null });
+    renderDealers();
+  });
+  on('snapshot', (d) => {
+    for (const c of d.calls) {
+      if (!state.dealers.has(c.call_id)) {
+        state.dealers.set(c.call_id, { callId: c.call_id, dealerId: c.dealer_id, dealerName: c.dealer_name, area: c.area, state: c.status === 'completed' ? 'quoted' : c.status, lines: [], quote: null });
+      }
+    }
+    renderDealers();
+  });
+  const forQuoteCall = (fn) => (d) => (d.purpose === 'confirm' ? onConfirmEvent(d) : fn(d));
+  on('ringing', forQuoteCall((d) => patchDealer(d.callId, { state: 'ringing' })));
+  on('answered', forQuoteCall((d) => patchDealer(d.callId, { state: 'talking' })));
+  on('transcript', forQuoteCall((d) => {
+    const c = state.dealers.get(d.callId);
+    if (!c) return;
+    c.lines.push({ speaker: d.speaker, text: d.text });
+    patchDealer(d.callId, { state: 'talking' });
+  }));
+  on('ended', (d) => {
+    if (d.purpose === 'confirm') return onConfirmEvent({ ...d, ended: true });
+    patchDealer(d.callId, {
+      state: d.outcome === 'completed' ? (d.quote ? 'quoted' : 'talked') : d.outcome,
+      quote: d.quote,
+      reason: d.reason,
+    });
+  });
+  on('ranking', (d) => { state.ranking = d; renderRanking(); });
+  on('done', () => {
+    $('#call-btn').textContent = 'Dealers called';
+    const n = [...state.dealers.values()].filter((c) => c.quote).length;
+    $('#results-sub').textContent = `${n} of ${state.dealers.size} dealers quoted`;
+  });
+  on('confirming', (d) => { state.confirming = { ...d, state: 'dialling', lines: [] }; renderOrder(); });
+  on('order', (d) => { state.order = d; state.micMode = 'off'; renderOrder(); renderRanking(); updateAskCopy(); });
+  src.onerror = () => { /* EventSource reconnects on its own and the server replays history. */ };
+}
+
+function patchDealer(callId, patch) {
+  const c = state.dealers.get(callId);
+  if (!c) return;
+  Object.assign(c, patch);
+  renderDealer(c);
+  const talking = [...state.dealers.values()].filter((x) => ['queued', 'ringing', 'talking'].includes(x.state)).length;
+  if (talking) $('#results-sub').textContent = `${talking} call${talking === 1 ? '' : 's'} in progress`;
+}
+
+function onConfirmEvent(d) {
+  if (!state.confirming) state.confirming = { ...d, lines: [] };
+  if (d.ended) state.confirming.state = d.outcome;
+  else if (d.text) { state.confirming.lines.push({ speaker: d.speaker, text: d.text }); state.confirming.state = 'talking'; }
+  else if (d.at && !state.confirming.lines.length) state.confirming.state = 'ringing';
+  renderOrder();
+}
+
+// ---------------------------------------------------------------- dealer cards
+const STATE_LABEL = { queued: 'Calling', ringing: 'Ringing', talking: 'Talking', quoted: 'Quoted', talked: 'No quote', no_answer: 'No answer', failed: 'Call failed', in_progress: 'Talking', completed: 'Quoted' };
+
+function renderDealers() {
+  const list = $('#dealers');
+  list.replaceChildren(...[...state.dealers.values()].map(dealerNode));
+}
+
+function renderDealer(c) {
+  const old = document.getElementById(`call-${c.callId}`);
+  const node = dealerNode(c);
+  if (old) old.replaceWith(node); else $('#dealers').append(node);
+}
+
+function dealerNode(c) {
+  const q = c.quote;
+  const mismatch = q && q.spec_match === false;
+  const lastLine = c.lines.at(-1);
+  const verify = q?.evidence?.verify ?? [];
+
+  return el('li', { id: `call-${c.callId}`, class: `dealer${mismatch ? ' mismatch' : ''}`, dataset: { state: c.state } },
+    el('div', { class: 'dealer-top' },
+      el('div', {},
+        el('div', { class: 'dealer-name' }, c.dealerName),
+        el('div', { class: 'dealer-area' }, c.area || ''),
+      ),
+      el('span', { class: 'state' }, mismatch ? 'Different spec' : STATE_LABEL[c.state] || c.state),
+    ),
+    c.state === 'talking' && lastLine
+      ? el('p', { class: 'live-line' }, el('span', { class: 'who' }, lastLine.speaker === 'agent' ? 'Bhaav: ' : 'Dealer: '), lastLine.text)
+      : null,
+    q ? quoteSummary(q) : null,
+    mismatch ? el('p', { class: 'mismatch-note' }, specNote(q)) : null,
+    verify.length
+      ? el('ul', { class: 'flags', 'aria-label': 'Needs checking' },
+          verify.map((v) => el('li', { class: 'flag' }, `Check ${FIELD_LABEL[v.field] || v.field}`, v.snippet ? ': ' : '', v.snippet ? el('q', {}, v.snippet) : null)))
+      : null,
+    c.state === 'no_answer' ? el('p', { class: 'muted' }, 'Didn’t pick up.') : null,
+    c.state === 'failed' ? el('p', { class: 'muted' }, c.reason || 'The call could not be placed.') : null,
+    c.lines.length && c.state !== 'talking'
+      ? el('details', {}, el('summary', {}, 'Call transcript'),
+          el('ol', { class: 'transcript' }, c.lines.map((l) => el('li', {}, el('span', { class: 'who' }, l.speaker === 'agent' ? 'Bhaav: ' : 'Dealer: '), l.text))))
+      : null,
+    state.mode === 'simulated' ? el('span', { class: 'tag-sim' }, 'Simulated') : null,
+  );
+}
+
+function specNote(q) {
+  const s = q.evidence?.fields?.spec_match?.snippet;
+  return s ? `Offered a different part: “${s}”` : 'Offered a different part from the one you asked for.';
+}
+
+function quoteSummary(q) {
+  if (q.in_stock === false) {
+    return el('p', { class: 'quote-line' }, el('b', {}, 'Out of stock'), q.eta_hours != null ? el('span', {}, `Restock in ~${hours(q.eta_hours)}`) : null);
+  }
+  return el('p', { class: 'quote-line' },
+    el('span', {}, el('b', {}, inr(q.unit_price)), ' / pc'),
+    el('span', {}, q.gst_included === true ? 'GST incl.' : q.gst_included === false ? '+ GST' : 'GST ?'),
+    el('span', {}, q.eta_hours != null ? `ETA ${hours(q.eta_hours)}` : 'ETA ?'),
+    q.brand ? el('span', {}, q.brand) : null,
+  );
+}
+
+// ---------------------------------------------------------------- ranking
+function renderRanking() {
+  const r = state.ranking;
+  if (!r) return;
+  $('#compare').hidden = false;
+  const ordered = state.order != null;
+  const rows = r.ranked.map((q) => {
+    const top = r.topPick && q.dealer_id === r.topPick.dealer_id;
+    const mismatch = q.spec_match === false;
+    const why = mismatch ? el('span', { class: 'why amber' }, 'Different spec')
+      : q.in_stock === false ? el('span', { class: 'why flag' }, 'Out of stock')
+        : !q.complete ? el('span', { class: 'why flag' }, `Missing ${['unit_price', 'eta_hours', 'gst_included'].filter((k) => q[k] == null).map((k) => FIELD_LABEL[k]).join(', ')}`)
+          : q.needs_verify ? el('span', { class: 'why flag' }, 'Check details')
+            : top ? el('span', { class: 'why good' }, 'Best match') : null;
+    const canOrder = q.in_stock === true && q.unit_price != null && !ordered;
+    const orderedHere = state.order?.order?.dealer_id === q.dealer_id;
+    return el('tr', { class: [top ? 'top' : '', mismatch ? 'mismatch' : ''].join(' ').trim() || null },
+      el('td', { class: 'rank' }, String(q.rank)),
+      el('td', { class: 'c-dealer' }, el('strong', {}, q.dealer_name), why),
+      el('td', { class: 'num c-price' }, inr(q.unit_price)),
+      el('td', { class: 'c-gst' }, q.gst_included === true ? 'Included' : q.gst_included === false ? '+18%' : '—'),
+      el('td', { class: 'num c-landed landed' }, inr(q.landed_price)),
+      el('td', { class: 'num c-eta' }, q.eta_hours != null ? hours(q.eta_hours) : '—'),
+      el('td', { class: 'c-brand' }, q.brand || '—'),
+      el('td', { class: 'c-meta' }, [inr(q.unit_price) + '/pc', q.gst_included === true ? 'GST incl.' : q.gst_included === false ? '+18% GST' : 'GST ?', q.brand].filter(Boolean).join(', ')),
+      el('td', { class: 'go' },
+        orderedHere ? el('strong', {}, 'Ordered')
+          : canOrder ? approveButton(q) : null),
+    );
+  });
+  $('#ranks').replaceChildren(...rows);
+
+  if (!ordered && r.ranked.length) {
+    state.micMode = 'approve';
+    const name = shortName(r.topPick?.dealer_name ?? r.ranked[0].dealer_name);
+    $('#approve-hint').textContent = `Tap Order, or press the mic and say “${name} se le lo”.`;
+  } else {
+    $('#approve-hint').textContent = '';
+  }
+  updateAskCopy();
+}
+
+const shortName = (n) => String(n).replace(/\s*\(Fictional\)$/, '').split(/\s+/).filter((w) => !/^(shree|shri|sri)$/i.test(w))[0];
+
+function approveButton(q) {
+  const b = el('button', { type: 'button', class: 'btn' }, 'Order');
+  let armed = false;
+  b.addEventListener('click', () => {
+    if (!armed) {
+      armed = true;
+      b.textContent = `Confirm ${shortName(q.dealer_name)}`;
+      b.classList.add('btn-primary');
+      setTimeout(() => { if (armed && b.isConnected) { armed = false; b.textContent = 'Order'; b.classList.remove('btn-primary'); } }, 5000);
+      return;
+    }
+    approve({ dealer_id: q.dealer_id });
+  });
+  return b;
+}
+
+async function approve(body) {
+  try {
+    const r = await api(`/api/requests/${state.requestId}/approve`, body);
+    state.confirming = { dealerName: r.dealerName, state: 'dialling', lines: [] };
+    state.micMode = 'off';
+    renderOrder();
+    renderRanking();
+    $('#order').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  } catch (err) {
+    setStatus(err.body?.options ? `${err.message} Options: ${err.body.options.map(shortName).join(', ')}.` : err.message);
+  }
+}
+
+function approveByVoice(text) {
+  setHeard(text);
+  $('#type-input').value = '';
+  approve({ utterance: text });
+}
+
+// ---------------------------------------------------------------- order
+function renderOrder() {
+  const box = $('#order');
+  const c = state.confirming;
+  const o = state.order;
+  if (!c && !o) { box.hidden = true; return; }
+  box.hidden = false;
+  const name = o?.dealer?.dealerName ?? c?.dealerName ?? '';
+  const callState = { dialling: 'Calling', ringing: 'Ringing', talking: 'Confirming on call', completed: 'Confirmed on call', no_answer: 'Didn’t pick up', failed: 'Call failed' }[c?.state] ?? 'Calling';
+  const confirmed = o?.order?.status === 'confirmed';
+  const kids = [
+    el('h2', {}, confirmed ? 'Order confirmed' : 'Placing order'),
+    el('p', { class: 'status' }, `${name}: ${callState}`),
+  ];
+  const last = c?.lines?.at(-1);
+  if (last && !o) kids.push(el('p', { class: 'live-line' }, el('span', { class: 'who' }, last.speaker === 'agent' ? 'Bhaav: ' : 'Dealer: '), last.text));
+  if (o) {
+    if (!confirmed) kids.push(el('p', { class: 'warn' }, 'The dealer didn’t confirm on the call. Send the PO on WhatsApp and follow up.'));
+    kids.push(
+      el('a', { class: 'btn btn-wa btn-wide', href: o.waLink, target: '_blank', rel: 'noopener' }, 'Send PO on WhatsApp'),
+      el('details', {}, el('summary', {}, 'Purchase order text'), el('pre', {}, o.poText)),
+    );
+    if (state.mode === 'simulated') kids.push(el('p', { class: 'note' }, 'Simulated: demo dealer numbers aren’t real, so WhatsApp will open a chat that can’t be delivered.'));
+  }
+  box.replaceChildren(...kids);
+}
+
+// ---------------------------------------------------------------- page copy / mode
+function updateAskCopy() {
+  const title = $('#ask-title');
+  const hint = $('#ask-hint');
+  const mic = $('#mic');
+  const typeBox = $('#type-box');
+  typeBox.hidden = state.micMode === 'off';
+  $('#type-submit').textContent = state.micMode === 'approve' ? 'Order' : 'Read request';
+  $('#type-input').placeholder = state.micMode === 'approve'
+    ? `${shortName(state.ranking?.topPick?.dealer_name ?? state.ranking?.ranked?.[0]?.dealer_name ?? 'Dealer')} se le lo`
+    : 'Line 2 ki motor ka bearing gaya, SKF 6205 2RS chahiye, do piece, aaj hi';
+  if (state.micMode === 'approve') {
+    title.textContent = 'Kisse lena hai?';
+    hint.textContent = 'Say the dealer’s name: “… se le lo”. Or tap Order in the table.';
+    mic.disabled = !SR;
+  } else if (state.micMode === 'off') {
+    title.textContent = state.order ? 'Order ho gaya.' : 'Order lag raha hai…';
+    hint.textContent = state.order ? 'Send the purchase order on WhatsApp below.' : 'Calling the dealer to confirm.';
+    mic.disabled = true;
+  } else {
+    title.textContent = 'Kaunsa part chahiye?';
+    hint.textContent = 'Press and speak. Hindi, Hinglish or English.';
+    mic.disabled = !SR;
+  }
+}
+
+function setMode(mode) {
+  state.mode = mode;
+  $('#sim-badge').hidden = mode !== 'simulated';
+}
+
+// ---------------------------------------------------------------- boot
+async function boot() {
+  $('#mic').addEventListener('click', listen);
+  document.querySelectorAll('.lang button').forEach((b) => b.addEventListener('click', () => setLang(b.dataset.lang)));
+  $('#type-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const text = $('#type-input').value.trim();
+    if (!text) return;
+    if (state.micMode === 'approve') approveByVoice(text); else readRequest(text);
+  });
+  $('#edit-btn').addEventListener('click', openEdit);
+  $('#edit-cancel').addEventListener('click', closeEdit);
+  $('#job-edit').addEventListener('submit', saveEdit);
+  $('#call-btn').addEventListener('click', callDealers);
+
+  if (!SR) {
+    $('#mic').disabled = true;
+    setStatus('Voice input needs Chrome or Edge. Type your request instead.');
+    $('#type-box').open = true;
+  }
+
+  try {
+    const h = await api('/api/health');
+    setMode(h.simulated ? 'simulated' : 'live');
+  } catch {
+    setStatus('Can’t reach the Bhaav server.');
+  }
+
+  const m = /#r=(\d+)/.exec(location.hash);
+  if (m) {
+    try {
+      const r = await api(`/api/requests/${m[1]}`);
+      state.requestId = r.request.id;
+      state.draft = { ...r.request, missing: [] };
+      renderDraft();
+      openStream(r.request.id);
+    } catch { history.replaceState(null, '', location.pathname); }
+  }
+}
+
+boot();
