@@ -1,0 +1,18 @@
+services:
+  app:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: "3000"
+      DB_PATH: /app/data/bhaav.db
+    # .env is optional: with no file the app runs in DEMO (simulated) mode.
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - bhaav-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  bhaav-data:

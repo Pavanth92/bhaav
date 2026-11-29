@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bhaav</title>
+  <style>
+    :root { --bg: #f7f5f0; --fg: #1d1d1b; --muted: #6b6a66; --accent: #b4541c; --badge: #fde9c8; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #161614; --fg: #ecebe6; --muted: #a09f99; --accent: #f08a4b; --badge: #4a3418; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 16px/1.5 system-ui, sans-serif; background: var(--bg); color: var(--fg); }
+    main { max-width: 40rem; margin: 0 auto; padding: 2rem 1rem; }
+    h1 { margin: 0 0 .25rem; color: var(--accent); }
+    p { color: var(--muted); }
+    .badge { display: inline-block; padding: .1rem .5rem; border-radius: .25rem; background: var(--badge); font-size: .85rem; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Bhaav</h1>
+    <p>Bol do kaunsa part chahiye. We call your dealers and bring back stock, price and ETA.</p>
+    <p>Status: <span id="status">checking…</span> <span id="mode" class="badge" hidden></span></p>
+  </main>
+  <script>
+    fetch('/api/health')
+      .then((r) => r.json())
+      .then((h) => {
+        document.getElementById('status').textContent = h.status;
+        const m = document.getElementById('mode');
+        m.textContent = h.simulated ? 'Simulated' : 'Live';
+        m.hidden = false;
+      })
+      .catch(() => { document.getElementById('status').textContent = 'server unreachable'; });
+  </script>
+</body>
+</html>
