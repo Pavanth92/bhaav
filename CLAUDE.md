@@ -22,9 +22,26 @@ Bhaav then:
 
 ## Round 2 problem statement (verbatim)
 
-> **TODO: not yet provided.** The user's brief contained the placeholder `<PASTE IT HERE>`.
-> Do not paraphrase, guess or invent this text. Ask the user to paste it, then copy it here verbatim
-> and check every hard requirement below against it.
+Copied from the hackathon dashboard. Do not paraphrase or edit.
+
+> Build a working voice-first prototype for India.
+> One core flow that works end to end. Not a full product.
+>
+> The brief:
+> The main task in your product is done by speaking. Think of something people in India do today by typing, tapping or filling forms, and make it work by voice.
+> Choose one theme, then a real problem within it. Extend your Round 1 idea or start a new one.
+>
+> Themes (pick one): Public infrastructure and civic services · Healthcare access · Inclusive education · Livelihoods and small business · Everyday access for all
+>
+> What you submit:
+> 1. Code on GitHub: public, and starts without any secret keys.
+> 2. YouTube demo: public or unlisted, up to 3 minutes, showing your product working.
+> 3. Pitch deck: a PDF covering the problem, your users, what it depends on and your launch plan.
+> 4. Live link: optional. A small bonus if it works.
+
+**Our theme:** Livelihoods and small business.
+
+**How we map to the brief (team's own words):** today a maintenance head types part numbers into IndiaMART/Moglix request forms, taps through WhatsApp chats to each dealer, and types the purchase order into Tally or on paper. Bhaav replaces all of that with one spoken sentence. That one core flow (spoken request -> dealer quotes -> ranked answer -> spoken approval -> order) must work end to end.
 
 ## Hard requirements (non-negotiable)
 

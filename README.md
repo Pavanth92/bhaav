@@ -128,23 +128,47 @@ Live mode setup (Bolna dashboard): create an agent whose prompt uses the per-cal
 
 ## How it maps to the brief
 
-> **The Round 2 problem statement has not been added to this repo yet.** The table below maps the product brief and the stated hard requirements. Once the Round 2 text is pasted in, a column for each of its points goes here, word for word.
+**Round 2 theme:** Livelihoods and small business.
+
+Today a maintenance head types part numbers into IndiaMART/Moglix request forms, taps through WhatsApp chats to each dealer, and types the purchase order into Tally or on paper. Bhaav replaces that with one spoken sentence. The one core flow it has to complete end to end is: spoken request → dealer quotes → ranked answer → spoken approval → order.
+
+The Round 2 statement, point by point (quoted exactly, from [CLAUDE.md](CLAUDE.md)):
+
+| Round 2 statement | How Bhaav meets it | Status |
+|---|---|---|
+| "Build a working voice-first prototype for India." | Hindi, Hinglish and English speech in (Web Speech, hi-IN with en-IN fallback). Devanagari and Hindi number words are understood ("तीन सौ अस्सी" = 380). The dealer console speaks its questions in Hindi. | Done. Mic tested only in desktop Chrome. |
+| "One core flow that works end to end. Not a full product." | Spoken request → parallel dealer calls → extracted quotes → ranking → spoken approval ("Ganesha se le lo") → confirmation call → WhatsApp PO. | Done in demo mode. Five full end-to-end runs passed against a running server. |
+| "The main task in your product is done by speaking." | The request and the approval are spoken. Dealers can answer by voice on the console. | **Partly.** Starting the calls (**Call dealers**) still needs a tap, and the ranked result is shown, not spoken. See [Gaps](#gaps-against-the-round-2-statement). |
+| "Think of something people in India do today by typing, tapping or filling forms, and make it work by voice." | Replaces typed IndiaMART/Moglix request forms, tapping through WhatsApp chats to each dealer, and typing the PO into Tally or on paper. | Done. Sending the PO is still one tap in WhatsApp, because WhatsApp doesn't allow sending without the user. |
+| "Choose one theme, then a real problem within it." | Livelihoods and small business: a breakdown spare part for an MSME factory line. | Done |
+| "1. Code on GitHub: public, and starts without any secret keys." | https://github.com/Pavanth92/bhaav is public. With no `.env` the app starts in demo mode with simulated dealers labelled **SIMULATED**. | Done. Checked on a clean clone with no `.env`. |
+| "2. YouTube demo: public or unlisted, up to 3 minutes, showing your product working." | Script: [`docs/demo-script.md`](docs/demo-script.md) (90 seconds). | **Not recorded yet.** |
+| "3. Pitch deck: a PDF covering the problem, your users, what it depends on and your launch plan." | Outline with one slide for each of those four: [`docs/deck-outline.md`](docs/deck-outline.md). | **Outline only. No PDF yet.** |
+| "4. Live link: optional. A small bonus if it works." | Render free web service from this repo (Docker, `MODE=demo`, `PORT=3000`). | **Being set up. Not verified.** |
+
+### Product requirements
 
 | Requirement | Where | Status |
 |---|---|---|
-| Buyer speaks the need in Hindi, Hinglish or English | `public/app.js` (Web Speech, hi-IN → en-IN), `src/core/parseRequest.js` | Done; mic tested only in Chrome |
+| Buyer speaks the need in Hindi, Hinglish or English | `public/app.js`, `src/core/parseRequest.js` | Done |
 | Parse into a part request | `parseRequest.js` | Done, rule-based |
-| Phone the buyer's own nearby dealers in parallel | `src/calls/hub.js` + providers | Demo and dealer console done; Bolna written, never run against the real API |
+| Phone the buyer's own nearby dealers in parallel | `src/calls/hub.js` + providers | Demo and dealer console done. Bolna written but never run against the real API. |
 | Extract in_stock, qty, unit_price, gst_included, eta_hours, brand, conditions | `extractQuote.js` | Done, with per-field confidence and evidence |
 | Rank: exact spec → in stock → ETA → landed price | `rank.js` | Done |
 | Approve by voice or tap | `matchDealer.js`, approve endpoint | Done |
-| Confirmation call | `hub.startConfirmation` | Done (demo, console, Bolna variables) |
-| WhatsApp purchase order link | `po.js` | Done (`wa.me`, per WhatsApp's click-to-chat help page) |
-| Public repo; `docker compose up` on port 3000 | `Dockerfile`, `docker-compose.yml` | Written; **not yet run** (see below) |
-| Main screen works with no keys and no `.env`, labelled Simulated | `config.js`, badge, card tags | Done; checked on a clean clone |
+| Confirmation call | `hub.startConfirmation` | Done |
+| WhatsApp purchase order link | `po.js` | Done |
+| `docker compose up` on port 3000 | `Dockerfile`, `docker-compose.yml` | Written. Not run locally (no Docker on the build machine). |
 | `.env.example` documents every variable | `.env.example` | Done |
 | Node 22, Express, `node:sqlite`, plain front end, no build | | Done |
-| Tests with `npm test` (node:test) | `test/` | 180 passing |
+| Tests with `npm test` | `test/` | 180 passing |
+
+### Gaps against the Round 2 statement
+
+1. **Starting the calls is a tap.** After the request card appears, the buyer taps **Call dealers**. A spoken "haan, call karo" (or calling automatically when the card has no missing fields) would keep the whole main task spoken.
+2. **The answer isn't spoken back to the buyer.** The ranking appears on screen only. Reading the top pick aloud ("Sabse accha Ganesha: 2 ghante, 908 rupaye. Le lun?") would close the voice loop before the spoken approval.
+3. **The demo video and deck PDF don't exist yet.** The script and outline are ready.
+4. **The live link isn't verified yet.**
 
 ## What's simulated and what's real
 
@@ -174,6 +198,7 @@ Live mode setup (Bolna dashboard): create an agent whose prompt uses the per-cal
 
 ## Not yet tested
 
+- **The Render live link.** Deploy steps are ready, but the public URL hasn't been checked yet.
 - **`docker compose up`.** Docker isn't installed on the development machine, so the image has never been built. `npm ci && npm start` on a clean clone with no `.env` was tested, and five full demo flows passed against a running server.
 - **Real phone calls through Bolna.** The provider follows Bolna's published docs, but no real call has been placed. Open TODOs, each linked to the docs in the code:
   - the format of `transcript` in the webhook payload

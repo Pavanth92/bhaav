@@ -1,5 +1,7 @@
 # Bhaav: 90-second demo video
 
+The Round 2 brief allows a public or unlisted YouTube video "up to 3 minutes, showing your product working". This script is 90 seconds, leaving room for a slower take or a dealer-console close-up.
+
 **Setup before recording**
 - Run `docker compose up` (or `npm start`) on a laptop.
 - **Screen A (buyer):** Chrome at http://localhost:3000, phone-sized window, on the left.
