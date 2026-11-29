@@ -23,4 +23,4 @@
 **If something goes wrong on camera**
 - **Mic doesn't start:** use "Type instead" on A, or type the reply on B. Both run the same pipeline.
 - **No Hindi voice on the laptop:** the console still shows each question as text. Say so in the voiceover.
-- **Kalpavriksha isn't the top pick:** that's fine. Voice approval works for any dealer with a priced, in-stock quote, not only the top one. Say so: "I'll take my regular dealer, even though he's slower."
+- **Kalpavriksha isn't the top pick:** that's fine. Voice approval works for any dealer with a priced, in-stock quote, not only the top one. Say so: "I'll take my regular dealer, even though they're slower."
