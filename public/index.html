@@ -12,7 +12,7 @@
 </head>
 <body>
   <header class="bar">
-    <span class="wordmark">Bhaav</span>
+    <span class="brand"><span class="wordmark">Bhaav</span><span class="tagline">Say the part. Get it today.</span></span>
     <span id="sim-badge" class="sim" hidden title="Demo mode: dealers and calls are simulated. No real phone calls are made.">
       <strong>SIMULATED</strong><span class="sim-note">Demo dealers, no phone calls</span>
     </span>
@@ -80,10 +80,20 @@
 
     </section>
 
-    <section class="panel results" id="results" hidden aria-labelledby="results-title">
+    <section class="panel results idle" id="results" aria-labelledby="results-title">
+      <article id="done" class="done" hidden aria-live="polite"></article>
+      <ol class="steps" aria-label="How it works">
+        <li data-step="1"><b>1</b> Bolo</li>
+        <li data-step="2"><b>2</b> Bhaav calls every dealer</li>
+        <li data-step="3"><b>3</b> Pick and order</li>
+      </ol>
       <div class="results-head">
         <h2 id="results-title">Dealers</h2>
         <p id="results-sub" class="muted"></p>
+      </div>
+      <div id="call-progress" class="call-progress" hidden>
+        <p id="call-progress-text"></p>
+        <div class="bar-track" aria-hidden="true"><div class="bar-fill" id="call-progress-fill"></div></div>
       </div>
       <ol id="dealers" class="dealers"></ol>
 

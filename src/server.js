@@ -272,7 +272,8 @@ export function createApp({
 
   app.get('/api/dealers', (_req, res) => {
     const online = new Set(provider instanceof BrowserDealerProvider ? provider.onlineDealers() : []);
-    const dealers = db.prepare('SELECT id, name, area FROM dealers ORDER BY id').all().map((d) => ({ ...d, online: online.has(d.id) }));
+    const dealers = db.prepare('SELECT id, name, area, specialties FROM dealers ORDER BY id').all()
+      .map((d) => ({ ...d, specialties: JSON.parse(d.specialties || '[]'), online: online.has(d.id) }));
     res.json({ dealers, consoles: provider instanceof BrowserDealerProvider });
   });
 

@@ -273,3 +273,99 @@ textarea { resize: vertical; }
 .foot { max-width: 1360px; margin: 0 auto; padding: 8px 16px 32px; color: var(--steel); font-size: 15px; }
 .foot a { color: var(--machine-deep); font-weight: 600; }
 @media (prefers-color-scheme: dark) { .foot a { color: var(--machine); } }
+
+/* ---------- desktop demo layout (>= 1000px). Below that, none of this shows. ---------- */
+.tagline, .steps, .done, .chips, .last-said, .best-badge, .roster-only { display: none; }
+@media (max-width: 999px) {
+  .results.idle, .call-progress { display: none !important; }
+}
+@media (min-width: 1000px) {
+  .brand { display: inline-flex; align-items: baseline; gap: 14px; }
+  /* Line the header up with the content column on wide screens. */
+  .bar { padding-left: max(24px, calc((100vw - 1360px) / 2 + 24px)); padding-right: max(24px, calc((100vw - 1360px) / 2 + 24px)); }
+  .tagline { display: inline; color: var(--steel); font-weight: 600; font-size: 16px; }
+  .fict { display: none; }
+
+  .results.idle { display: grid; }
+
+  /* 3-step strip */
+  .steps { display: flex; gap: 8px; margin: 0; padding: 0; list-style: none; flex-wrap: wrap; }
+  .steps li {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 6px 14px 6px 6px; border-radius: 999px;
+    border: 1px solid var(--line); background: var(--surface); color: var(--steel); font-weight: 600; font-size: 15px;
+  }
+  .steps b {
+    display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%;
+    background: var(--paper); border: 1px solid var(--line); font-size: 14px;
+  }
+  .steps li.now { border-color: var(--machine); background: var(--machine-tint); color: var(--ink); }
+  .steps li.now b { background: var(--machine-deep); border-color: var(--machine-deep); color: #fff; }
+  .steps li.done b { color: var(--machine-deep); }
+  .steps li.done b::before { content: "✓"; }
+  .steps li.done b { font-size: 0; }
+  .steps li.done b::before { font-size: 14px; }
+
+  /* progress line */
+  .call-progress { display: grid; gap: 6px; }
+  .results:has(.call-progress:not([hidden])) #results-sub { display: none; }
+  .ranks th { white-space: nowrap; }
+  .call-progress p { font-weight: 600; }
+  .bar-track { height: 6px; border-radius: 999px; background: var(--line); overflow: hidden; }
+  .bar-fill { height: 100%; width: 0; background: var(--machine); border-radius: inherit; transition: width 300ms ease; }
+
+  /* dealer cards: roster order, chips, live dealer line, ringing pulse */
+  .dealer { order: var(--r, 0); }
+  .dealer[data-state="ready"] { --state: var(--line); }
+  .dealer[data-state="online"] { --state: var(--machine); }
+  .dealer[data-state="online"] .state { color: var(--machine-deep); }
+  .dealer[data-state="not_called"] { opacity: 0.55; }
+  .roster-only { display: grid; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+  .chips li { font-size: 13px; color: var(--steel); background: var(--paper); border: 1px solid var(--line); border-radius: 999px; padding: 0 10px; text-transform: capitalize; }
+  .live-line { display: none; }
+  .last-said { display: block; font-size: 16px; font-weight: 600; border-left: 3px solid var(--machine); padding-left: 10px; }
+  .last-said.muted { font-weight: 400; }
+  .dealer[data-state="ringing"] { animation: ring-pulse 1.6s ease-in-out infinite; }
+  @keyframes ring-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(46, 106, 85, 0); } 50% { box-shadow: 0 0 0 5px rgba(46, 106, 85, 0.22); } }
+
+  /* comparison: best pick badge, bigger landed cost, reason chips */
+  .best-badge {
+    display: inline-block; margin-bottom: 4px; padding: 1px 10px; border-radius: 999px;
+    background: var(--machine-deep); color: #fff; font-size: 13px; font-weight: 800; letter-spacing: 0.02em;
+  }
+  .c-dealer strong { display: block; }
+  .ranks .why.good { display: none; }
+  .ranks .why.amber, .ranks .why.flag {
+    display: inline-block; margin-top: 4px; padding: 1px 10px; border-radius: 999px; border: 1px solid;
+  }
+  .ranks .why.amber { background: var(--amber-tint); border-color: var(--amber-line); }
+  .ranks .why.flag { background: var(--flag-tint); border-color: var(--flag); }
+  .ranks tr.top .landed { font-size: 24px; color: var(--machine-deep); }
+
+  /* order done, in the right column */
+  .done {
+    display: grid; gap: 14px; padding: 22px;
+    background: var(--machine-tint); border: 2px solid var(--machine-deep); border-radius: var(--radius-lg);
+  }
+  .done.unconfirmed { background: var(--amber-tint); border-color: var(--amber-line); }
+  .done-kicker { color: var(--machine-deep); font-weight: 800; font-size: 16px; }
+  .done.unconfirmed .done-kicker { color: var(--amber); }
+  .done h2 { font-size: 30px; font-weight: 800; line-height: 1.1; }
+  .done-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px 20px; margin: 0; }
+  .done-grid dt { color: var(--steel); font-size: 14px; }
+  .done-grid dd { margin: 0; font-weight: 800; font-size: 22px; overflow-wrap: anywhere; }
+  .done .note { font-size: 14px; color: var(--steel); }
+  .btn-huge { font-size: 22px; min-height: 68px; }
+  .has-order #order { display: none; }
+}
+@media (min-width: 1000px) and (prefers-color-scheme: dark) {
+  .tagline { color: var(--steel); }
+  .dealer[data-state="online"] .state, .done-kicker, .steps li.done b, .ranks tr.top .landed { color: var(--machine); }
+  .dealer[data-state="ringing"] { animation-name: ring-pulse-dark; }
+  @keyframes ring-pulse-dark { 0%, 100% { box-shadow: 0 0 0 0 rgba(79, 163, 132, 0); } 50% { box-shadow: 0 0 0 5px rgba(79, 163, 132, 0.3); } }
+}
+@media (min-width: 1000px) and (prefers-reduced-motion: reduce) {
+  .dealer[data-state="ringing"] { animation: none; box-shadow: 0 0 0 3px rgba(46, 106, 85, 0.3); }
+  .bar-fill { transition: none; }
+}

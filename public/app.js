@@ -46,6 +46,7 @@ const state = {
   spokenTopPick: null, // dealer id of the top pick we last read out
   lang: 'hi-IN',
   source: null,
+  roster: [],          // every saved dealer, for the desktop "Your dealers" panel
 };
 
 // ---------------------------------------------------------------- API
@@ -287,6 +288,8 @@ function openStream(id) {
   const src = new EventSource(`/api/requests/${id}/stream`);
   state.source = src;
   $('#results').hidden = false;
+  $('#results').classList.remove('idle');
+  $('#results-title').textContent = 'Dealers';
   const on = (type, fn) => src.addEventListener(type, (e) => fn(JSON.parse(e.data)));
 
   on('calls', (d) => {
@@ -374,15 +377,69 @@ function onConfirmEvent(d) {
 // ---------------------------------------------------------------- dealer cards
 const STATE_LABEL = { queued: 'Calling', ringing: 'Ringing', talking: 'Talking', quoted: 'Quoted', talked: 'No quote', no_answer: 'No answer', failed: 'Call failed', in_progress: 'Talking', completed: 'Quoted' };
 
+// Called dealers come first in call order (that is the phone layout). On desktop every saved dealer
+// has a card, held in roster order with CSS `order`, so a card turns live in place when its call starts.
 function renderDealers() {
   const list = $('#dealers');
-  list.replaceChildren(...[...state.dealers.values()].map(dealerNode));
+  const called = [...state.dealers.values()].map(dealerNode);
+  const rest = state.roster.filter((d) => !state.dealers.has(d.id)).map(rosterNode);
+  list.replaceChildren(...called, ...rest);
+  updateProgress();
+}
+
+const rosterIndex = (id) => Math.max(0, state.roster.findIndex((d) => d.id === id));
+const rosterOf = (id) => state.roster.find((d) => d.id === id);
+
+function nameNode(name) {
+  const n = String(name ?? '');
+  const m = /^(.*?)(\s*\(Fictional\))$/.exec(n);
+  return el('div', { class: 'dealer-name' }, m ? m[1] : n, m ? el('span', { class: 'fict' }, m[2]) : null);
+}
+
+function chipsNode(id) {
+  const sp = rosterOf(id)?.specialties ?? [];
+  return sp.length ? el('ul', { class: 'chips', 'aria-label': 'Sells' }, sp.map((x) => el('li', {}, x))) : null;
+}
+
+/** A saved dealer with no call on this request (desktop only). */
+function rosterNode(d) {
+  const st = state.requestId ? 'not_called' : d.online ? 'online' : 'ready';
+  const label = { not_called: 'Not called', online: 'Online · console', ready: 'Ready' }[st];
+  return el('li', { id: `dealer-${d.id}`, class: 'dealer roster-only', dataset: { state: st }, style: `--r:${rosterIndex(d.id)}` },
+    el('div', { class: 'dealer-top' },
+      el('div', {}, nameNode(d.name), el('div', { class: 'dealer-area' }, d.area || '')),
+      el('span', { class: 'state' }, label),
+    ),
+    chipsNode(d.id),
+  );
+}
+
+async function loadRoster() {
+  try {
+    const r = await api('/api/dealers');
+    state.roster = r.dealers ?? [];
+    renderDealers();
+  } catch { /* the panel is a nicety; calls work without it */ }
+}
+
+/** Desktop progress line: "3 of 6 dealers answered". */
+function updateProgress() {
+  const box = $('#call-progress');
+  const calls = [...state.dealers.values()];
+  if (!calls.length) { box.hidden = true; return; }
+  const answered = calls.filter((c) => c.quote || ['talking', 'quoted', 'talked', 'in_progress', 'completed'].includes(c.state)).length;
+  const live = calls.some((c) => ['queued', 'ringing', 'talking'].includes(c.state));
+  box.hidden = false;
+  box.classList.toggle('live', live);
+  $('#call-progress-text').textContent = `${answered} of ${calls.length} dealer${calls.length === 1 ? '' : 's'} answered${live ? '…' : ''}`;
+  $('#call-progress-fill').style.width = `${Math.round((answered / calls.length) * 100)}%`;
 }
 
 function renderDealer(c) {
   const old = document.getElementById(`dealer-${c.dealerId}`);
   const node = dealerNode(c);
   if (old) old.replaceWith(node); else $('#dealers').append(node);
+  updateProgress();
 }
 
 /** Why a quote isn't a full exact match, in the card's words. */
@@ -399,12 +456,13 @@ function dealerNode(c) {
   const reason = cardReason(q);
   const mismatch = Boolean(reason);
   const lastLine = c.lines.at(-1);
+  const lastDealer = c.lines.filter((l) => l.speaker !== 'agent').at(-1);
   const verify = q?.evidence?.verify ?? [];
 
-  return el('li', { id: `dealer-${c.dealerId}`, class: `dealer${mismatch ? ' mismatch' : ''}`, dataset: { state: c.state } },
+  return el('li', { id: `dealer-${c.dealerId}`, class: `dealer${mismatch ? ' mismatch' : ''}`, dataset: { state: c.state }, style: `--r:${rosterIndex(c.dealerId)}` },
     el('div', { class: 'dealer-top' },
       el('div', {},
-        el('div', { class: 'dealer-name' }, c.dealerName),
+        nameNode(c.dealerName),
         el('div', { class: 'dealer-area' }, c.area || ''),
       ),
       el('span', { class: 'state' }, reason ?? (STATE_LABEL[c.state] || c.state)),
@@ -412,6 +470,9 @@ function dealerNode(c) {
     c.state === 'talking' && lastLine
       ? el('p', { class: 'live-line' }, el('span', { class: 'who' }, lastLine.speaker === 'agent' ? 'Bhaav: ' : 'Dealer: '), lastLine.text)
       : null,
+    c.state === 'talking' && lastDealer ? el('q', { class: 'last-said' }, lastDealer.text) : null,
+    c.state === 'talking' && !lastDealer ? el('p', { class: 'last-said muted' }, 'Bhaav is asking…') : null,
+    chipsNode(c.dealerId),
     q ? quoteSummary(q) : null,
     mismatch ? el('p', { class: 'mismatch-note' }, reasonNote(q, reason)) : null,
     verify.length
@@ -500,7 +561,7 @@ function renderRanking() {
     const orderedHere = state.order?.order?.dealer_id === q.dealer_id;
     return el('tr', { class: [top ? 'top' : '', mismatch ? 'mismatch' : ''].join(' ').trim() || null },
       el('td', { class: 'rank' }, String(q.rank)),
-      el('td', { class: 'c-dealer' }, el('strong', {}, q.dealer_name), why),
+      el('td', { class: 'c-dealer' }, top ? el('span', { class: 'best-badge' }, 'Best pick') : null, el('strong', {}, q.dealer_name), why),
       el('td', { class: 'num c-price' }, inr(q.unit_price)),
       el('td', { class: 'c-gst' }, q.gst_included === true ? 'Included' : q.gst_included === false ? '+18%' : '—'),
       el('td', { class: 'num c-landed landed' }, inr(q.landed_price)),
@@ -596,10 +657,50 @@ function renderOrder() {
     if (state.mode === 'simulated') kids.push(el('p', { class: 'note' }, 'Simulated: demo dealer numbers aren’t real, so WhatsApp will open a chat that can’t be delivered.'));
   }
   box.replaceChildren(...kids);
+  renderDone();
+}
+
+/** Desktop: the finished order, big, in the right column. */
+function renderDone() {
+  const box = $('#done');
+  const o = state.order;
+  document.body.classList.toggle('has-order', Boolean(o));
+  if (!o) { box.hidden = true; return; }
+  const confirmed = o.order?.status === 'confirmed';
+  const q = state.ranking?.ranked?.find((x) => x.dealer_id === o.order?.dealer_id) ?? {};
+  const d = state.draft ?? {};
+  const name = String(o.dealer?.dealerName ?? '').replace(/\s*\(Fictional\)$/, '');
+  const fact = (k, v) => el('div', {}, el('dt', {}, k), el('dd', {}, v ?? '—'));
+  box.hidden = false;
+  box.classList.toggle('unconfirmed', !confirmed);
+  box.replaceChildren(...[
+    el('p', { class: 'done-kicker' }, confirmed ? '✓ Order confirmed on call' : 'Order placed, not confirmed on call'),
+    el('h2', {}, name),
+    el('dl', { class: 'done-grid' },
+      fact('Part', [q.brand ?? d.brand, d.part_no].filter(Boolean).join(' ') || null),
+      fact('Quantity', d.qty != null ? `${d.qty} pcs` : null),
+      fact('Landed total', q.landed_price != null ? inr(q.landed_price) : null),
+      fact('ETA', q.eta_hours != null ? hours(q.eta_hours) : null),
+    ),
+    confirmed ? null : el('p', { class: 'warn' }, 'The dealer didn’t confirm on the call. Send the PO on WhatsApp and follow up.'),
+    el('a', { class: 'btn btn-wa btn-wide btn-huge', href: o.waLink, target: '_blank', rel: 'noopener' }, 'Send PO on WhatsApp'),
+    state.mode === 'simulated' ? el('p', { class: 'note' }, 'Simulated: demo dealer numbers aren’t real, so WhatsApp will open a chat that can’t be delivered.') : null,
+  ].filter(Boolean));
 }
 
 // ---------------------------------------------------------------- page copy / mode
+function updateSteps() {
+  const step = state.order ? 4 : ['approve', 'off'].includes(state.micMode) ? 3 : state.micMode === 'calling' ? 2 : 1;
+  document.querySelectorAll('.steps li').forEach((li) => {
+    const n = Number(li.dataset.step);
+    li.classList.toggle('now', n === step);
+    li.classList.toggle('done', n < step);
+    if (n === step) li.setAttribute('aria-current', 'step'); else li.removeAttribute('aria-current');
+  });
+}
+
 function updateAskCopy() {
+  updateSteps();
   const title = $('#ask-title');
   const hint = $('#ask-hint');
   const mic = $('#mic');
@@ -667,6 +768,7 @@ async function boot() {
     setStatus('Can’t reach the Bhaav server.');
   }
 
+  await loadRoster();
   const m = /#r=(\d+)/.exec(location.hash);
   if (m) {
     try {
@@ -677,6 +779,10 @@ async function boot() {
       openStream(r.request.id);
     } catch { history.replaceState(null, '', location.pathname); }
   }
+  if (!state.requestId) $('#results-title').textContent = 'Your dealers · Peenya, Bengaluru';
+  updateSteps();
+  // Keep "Online · console" current until a request starts.
+  const poll = setInterval(() => { if (state.requestId) clearInterval(poll); else loadRoster(); }, 5000);
 }
 
 boot();
