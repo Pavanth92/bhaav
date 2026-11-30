@@ -112,3 +112,50 @@ test('matchDealer: a plain yes approves the top pick', () => {
   assert.equal(matchDealer('haan', dealers), null, 'no top pick, no approval');
   assert.equal(matchDealer('haan Kalpavriksha se le lo', dealers, { topPickId: 2 }).dealerId, 1, 'a name beats the top pick');
 });
+
+// ---- parser gaps: English time words, Devanagari qty, spaced digits
+
+test('English: bare number before the brand, part or noun is the quantity', () => {
+  const r = parseRequest('Need 3 SKF 6305 ZZ bearings', { now: NOW });
+  assert.equal(r.qty, 3);
+  assert.equal(r.part_no, '6305-ZZ');
+  assert.equal(r.brand, 'SKF');
+  assert.equal(parseRequest('need 2 bearings 6205 2RS', { now: NOW }).qty, 2, 'the 2 of 2RS does not block it');
+  assert.equal(parseRequest('Need 5 A42 belts', { now: NOW }).qty, 5);
+  assert.equal(parseRequest('need 6 LC1D18M7 contactors', { now: NOW }).qty, 6);
+  assert.equal(parseRequest('Line 2 bearing gaya, SKF 6205 2RS chahiye', { now: NOW }).qty, null, '"Line 2" is not a quantity');
+});
+
+test('English deadline words', () => {
+  const at = (t) => parseRequest(`SKF 6205 2RS 2 pieces ${t}`, { now: NOW });
+  assert.equal(at('today').needed_by, '2026-11-29T20:00:00+05:30');
+  for (const w of ['now', 'urgently', 'urgent', 'asap']) assert.equal(at(w).needed_by_label, 'Right away', w);
+  assert.equal(at('now').needed_by, '2026-11-29T13:00:00+05:30');
+  assert.equal(at('tomorrow').needed_by, '2026-11-30T18:00:00+05:30');
+  assert.equal(at('tomorrow morning').needed_by, '2026-11-30T10:00:00+05:30');
+  assert.equal(at('by evening').needed_by, '2026-11-29T18:00:00+05:30');
+  assert.equal(at('by evening').needed_by_label, 'This evening');
+});
+
+test('Devanagari quantity: "दो पीस", "तीन नग" and a bare "चार"', () => {
+  const r = parseRequest('मुझे SKF 6205 2RS के दो पीस चाहिए आज ही', { now: NOW });
+  assert.equal(r.qty, 2);
+  assert.equal(r.part_no, '6205-2RS');
+  assert.equal(r.needed_by_label, 'Today');
+  assert.equal(r.raw_text, 'मुझे SKF 6205 2RS के दो पीस चाहिए आज ही', 'raw text keeps what was said');
+  assert.equal(parseRequest('तीन नग 6205 2RS कल सुबह', { now: NOW }).qty, 3);
+  assert.equal(parseRequest('चार SKF 6205 2RS बेयरिंग', { now: NOW }).qty, 4);
+});
+
+test('spaced digits are joined before part matching, never across a comma', async () => {
+  const { joinSpacedDigits } = await import('../src/core/parseRequest.js');
+  assert.equal(joinSpacedDigits('6 2 0 5'), '6205');
+  assert.equal(joinSpacedDigits('6 2, 0 5'), '62, 05');
+  assert.equal(joinSpacedDigits('6 2 0 5 2 RS'), '6205 2 RS', 'the 2 of 2RS stays apart');
+  assert.equal(joinSpacedDigits('6205 2RS do piece'), '6205 2RS do piece', 'nothing to join');
+  assert.equal(parseRequest('SKF 6 2 0 5 2 RS do piece', { now: NOW }).part_no, '6205-2RS');
+  assert.equal(parseRequest('LC 1 D 1 8 M 7 contactor', { now: NOW }).part_no, 'LC1D18M7');
+  const c = parseRequest('bearing 6 2 0 5, 2 piece', { now: NOW });
+  assert.equal(c.part_no, '6205');
+  assert.equal(c.qty, 2, 'the comma keeps the quantity separate');
+});

@@ -3,11 +3,14 @@
 //   -> { part_no: '6205-2RS', brand: 'SKF', qty: 2, needed_by: <today 20:00 IST>, ... }
 
 import { PARTS } from '../seed-data.js';
-import { findBrand } from './brands.js';
+import { findBrand, KNOWN_BRANDS } from './brands.js';
 import { tokenize, findNumbers } from './hindiNumbers.js';
+import { toHinglish } from './hinglish.js';
 
 const IST_OFFSET_MIN = 330;
 const QTY_WORDS = new Set(['piece', 'pieces', 'pcs', 'pc', 'peice', 'nag', 'nos', 'units', 'unit', 'set', 'sets']);
+// Nouns a bare quantity can sit in front of: "3 bearings", "do belt".
+const PART_NOUNS = new Set(['bearing', 'bearings', 'belt', 'belts', 'seal', 'seals', 'oil', 'contactor', 'contactors', 'part', 'parts']);
 const CATEGORY_WORDS = [
   ['bearings', /\bbearing|\bबेयरिंग/i],
   ['belts', /\bbelt|\bपट्टा|\bबेल्ट/i],
@@ -51,13 +54,26 @@ function toIstIso(date) {
 }
 
 const WHEN = [
-  { re: /\b(abhi|turant|urgent|emergency|jaldi|asap|fauran)\b|अभी|तुरंत/i, label: 'Right away', at: (n) => toIstIso(new Date(n.getTime() + 2 * 3600000)) },
-  { re: /\bkal\s+subah\b|कल सुबह/i, label: 'Tomorrow morning', at: (n) => istAt(n, 10, 1) },
+  { re: /\b(abhi|turant|urgent|urgently|emergency|jaldi|asap|fauran|now)\b|अभी|तुरंत/i, label: 'Right away', at: (n) => toIstIso(new Date(n.getTime() + 2 * 3600000)) },
+  { re: /\bkal\s+subah\b|\btomorrow\s+morning\b|कल सुबह/i, label: 'Tomorrow morning', at: (n) => istAt(n, 10, 1) },
   { re: /\bparso\b|परसों/i, label: 'Day after tomorrow', at: (n) => istAt(n, 18, 2) },
-  { re: /\bkal\b|कल/i, label: 'Tomorrow', at: (n) => istAt(n, 18, 1) },
-  { re: /\b(shaam|sham)\s+tak\b|शाम तक/i, label: 'This evening', at: (n) => istAt(n, 18, 0) },
+  { re: /\bkal\b|\btomorrow\b|कल/i, label: 'Tomorrow', at: (n) => istAt(n, 18, 1) },
+  { re: /\b(shaam|sham)\s+tak\b|\bby\s+(this\s+|the\s+)?evening\b|शाम तक/i, label: 'This evening', at: (n) => istAt(n, 18, 0) },
   { re: /\baaj\b|\btoday\b|आज/i, label: 'Today', at: (n) => istAt(n, 20, 0) },
 ];
+
+/**
+ * Speech recognition often spaces out digits ("6 2 0 5"). Join runs of single digits separated by
+ * spaces only, never across a comma. A final "2" right before "RS"/"Z" stays apart so
+ * "6 2 0 5 2 RS" becomes "6205 2 RS" (6205-2RS), not "62052 RS".
+ */
+export function joinSpacedDigits(text) {
+  return String(text ?? '').replace(/(?<![\d.])\d(?:[ \t]+\d)+(?![\d.])(?=([ \t]*)([a-z]*))/gi, (run, _sp, after) => {
+    const digits = run.replace(/[ \t]+/g, '');
+    if (/^(rs|z|zz)$/i.test(after ?? '') && digits.length >= 5 && digits.endsWith('2')) return `${digits.slice(0, -1)} 2`;
+    return digits;
+  });
+}
 
 /**
  * @returns {{ raw_text, part_no, brand, qty, needed_by, needed_by_label, category, description,
@@ -65,7 +81,10 @@ const WHEN = [
  */
 export function parseRequest(text, { now = new Date(), defaultArea = null } = {}) {
   const raw = String(text ?? '').trim();
-  const lower = raw.toLowerCase();
+  // Devanagari -> Hinglish (as extractQuote does), then rejoin spaced-out digits. Part numbers and
+  // quantities are read from this; brand, deadline, category and machine still read the raw words.
+  const norm = joinSpacedDigits(toHinglish(raw));
+  const lower = norm.toLowerCase();
 
   // Part number: longest catalogue match, else a generic bearing designation.
   let part = null;
@@ -76,11 +95,35 @@ export function parseRequest(text, { now = new Date(), defaultArea = null } = {}
     if (m) partNo = m[3] ? `${m[2]}-${m[3].toUpperCase()}` : m[2];
   }
 
-  // Quantity: "do piece", "2 nos", "teen nag"
-  const tokens = tokenize(raw);
+  // Quantity: "do piece", "2 nos", "teen nag" (and "दो पीस", "तीन नग" after normalising).
+  // Clause by clause: the tokenizer drops commas, and "6205, 2 piece" must not read as one number.
+  const clauses = norm.split(/[,;]+/).map((c) => {
+    const tokens = tokenize(c);
+    return { tokens, numbers: findNumbers(tokens) };
+  });
   let qty = null;
-  for (const n of findNumbers(tokens)) {
-    if (QTY_WORDS.has(tokens[n.end]) && Number.isInteger(n.value) && n.value > 0) qty = n.value;
+  for (const { tokens, numbers } of clauses) {
+    for (const n of numbers) {
+      if (QTY_WORDS.has(tokens[n.end]) && Number.isInteger(n.value) && n.value > 0) qty = n.value;
+    }
+  }
+  // Otherwise a bare number right before the brand, the part number or a part noun:
+  // "Need 3 SKF 6305 ZZ bearings" -> 3, "चार SKF 6205 बेयरिंग" -> 4.
+  if (qty == null) {
+    const partDigits = new Set(String(partNo ?? '').match(/\d+/g) ?? []);
+    const partBody = new Set([...partDigits].filter((d) => d.length >= 3)); // "6205", not the "2" of 2RS
+    const isBrand = (t) => KNOWN_BRANDS.some((b) => b.re.test(t ?? ''));
+    outer: for (const { tokens, numbers } of clauses) for (const n of numbers) {
+      const said = tokens.slice(n.start, n.end).join('');
+      if (n.hasDigit && partBody.has(said)) continue; // that's the part number itself
+      if (['line', 'machine', 'mc', 'no', 'number'].includes(tokens[n.start - 1])) continue; // "Line 2 bearing" is a place, not a count
+      const next = tokens[n.end];
+      const beforePart = next === '§' || (partDigits.size > 0 && partDigits.has(next));
+      if ((PART_NOUNS.has(next) || isBrand(next) || beforePart) && Number.isInteger(n.value) && n.value > 0 && n.value <= 10000 && !n.range) {
+        qty = n.value;
+        break outer;
+      }
+    }
   }
 
   const when = WHEN.find((w) => w.re.test(raw));
