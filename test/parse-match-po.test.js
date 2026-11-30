@@ -159,3 +159,30 @@ test('spaced digits are joined before part matching, never across a comma', asyn
   assert.equal(c.part_no, '6205');
   assert.equal(c.qty, 2, 'the comma keeps the quantity separate');
 });
+
+// ---- external review: parser cases (part_no, qty, needed_by_label)
+for (const [said, part, qty, label] of [
+  ['NSK 6205 do piece shaam tak', '6205', 2, 'This evening'],
+  ['6205 2 piece', '6205', 2, undefined],
+  ['FAG 6205 2RS do', '6205-2RS', 2, undefined],
+  ['do 6205 bearing', '6205', 2, undefined],
+  ['skf 6205-2rs x2 urgent', '6205-2RS', 2, 'Right away'],
+  ['need two 6205 2RS bearings today', '6205-2RS', 2, 'Today'],
+  ['Need 3 SKF 6305 ZZ bearings urgently, by tomorrow morning', '6305-ZZ', 3, 'Tomorrow morning'],
+  ['I need 10 A42 belts by Friday', 'A42', 10, 'Friday'],
+  ['मुझे 6205 बेयरिंग चाहिए, तीन पीस, कल तक', '6205', 3, 'Tomorrow'],
+  ['मुझे SKF 6205 2RS के दो पीस चाहिए आज ही', '6205-2RS', 2, 'Today'],
+  ['bearing chahiye 6 2 0 5 wala, teen piece', '6205', 3, undefined],
+]) {
+  test(`review parser: "${said}"`, () => {
+    const r = parseRequest(said, { now: NOW });
+    assert.equal(r.part_no, part, 'part_no');
+    assert.equal(r.qty, qty, 'qty');
+    if (label !== undefined) assert.equal(r.needed_by_label, label, 'needed_by_label');
+  });
+}
+
+test('review parser: "by Friday" is the coming Friday, 18:00 IST', () => {
+  // NOW is Sunday 29 Nov 2026
+  assert.equal(parseRequest('I need 10 A42 belts by Friday', { now: NOW }).needed_by, '2026-12-04T18:00:00+05:30');
+});

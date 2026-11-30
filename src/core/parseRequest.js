@@ -53,6 +53,18 @@ function toIstIso(date) {
   return ist.toISOString().replace(/\.\d{3}Z$/, '+05:30');
 }
 
+const WEEKDAYS = [
+  ['Sunday', /\bsunday\b|\bravivar\b|रविवार/i], ['Monday', /\bmonday\b|\bsomvar\b|सोमवार/i],
+  ['Tuesday', /\btuesday\b|\bmangalvar\b|मंगलवार/i], ['Wednesday', /\bwednesday\b|\bbudhvar\b|बुधवार/i],
+  ['Thursday', /\bthursday\b|\bguruvar\b|गुरुवार/i], ['Friday', /\bfriday\b|\bshukravar\b|शुक्रवार/i],
+  ['Saturday', /\bsaturday\b|\bshanivar\b|शनिवार/i],
+];
+/** Days from `now` (IST) to the coming weekday `dow`; the same weekday means next week. */
+function daysUntil(now, dow) {
+  const today = new Date(now.getTime() + IST_OFFSET_MIN * 60000).getUTCDay();
+  return ((dow - today + 7) % 7) || 7;
+}
+
 const WHEN = [
   { re: /\b(abhi|turant|urgent|urgently|emergency|jaldi|asap|fauran|now)\b|अभी|तुरंत/i, label: 'Right away', at: (n) => toIstIso(new Date(n.getTime() + 2 * 3600000)) },
   { re: /\bkal\s+subah\b|\btomorrow\s+morning\b|कल सुबह/i, label: 'Tomorrow morning', at: (n) => istAt(n, 10, 1) },
@@ -60,7 +72,16 @@ const WHEN = [
   { re: /\bkal\b|\btomorrow\b|कल/i, label: 'Tomorrow', at: (n) => istAt(n, 18, 1) },
   { re: /\b(shaam|sham)\s+tak\b|\bby\s+(this\s+|the\s+)?evening\b|शाम तक/i, label: 'This evening', at: (n) => istAt(n, 18, 0) },
   { re: /\baaj\b|\btoday\b|आज/i, label: 'Today', at: (n) => istAt(n, 20, 0) },
+  ...WEEKDAYS.map(([label, re], dow) => ({ re, label, at: (n) => istAt(n, 18, daysUntil(n, dow)) })),
 ];
+
+/** A stated deadline beats a bare urgency word: "urgently, by tomorrow morning" -> tomorrow morning. */
+function findWhen(text) {
+  const [urgent, ...dated] = WHEN;
+  return dated.find((w) => w.re.test(text)) ?? (urgent.re.test(text) ? urgent : null);
+}
+// Words that can follow a trailing quantity: "FAG 6205 2RS do", "6205 do chahiye".
+const AFTER_QTY = new Set(['chahiye', 'chahie', 'chaiye', 'hi', 'please', 'urgent', 'urgently', 'asap', 'jaldi', 'turant', 'abhi', 'aaj', 'kal', 'today', 'tomorrow', 'now']);
 
 /**
  * Speech recognition often spaces out digits ("6 2 0 5"). Join runs of single digits separated by
@@ -88,17 +109,29 @@ export function parseRequest(text, { now = new Date(), defaultArea = null } = {}
 
   // Part number: longest catalogue match, else a generic bearing designation.
   let part = null;
-  for (const p of CATALOG) if (p.res.some((re) => re.test(lower)) && (!part || p.len > part.len)) part = p;
-  let partNo = part?.part_no ?? null;
-  if (!partNo) {
-    const m = /(^|[^a-z0-9])(\d{4,5})[\s-]*(2rs|zz|2z|rs)?(?![a-z0-9])/i.exec(lower);
-    if (m) partNo = m[3] ? `${m[2]}-${m[3].toUpperCase()}` : m[2];
+  let partRe = null;
+  for (const p of CATALOG) {
+    const re = p.res.find((r) => r.test(lower));
+    if (re && (!part || p.len > part.len)) { part = p; partRe = re; }
   }
+  let partNo = part?.part_no ?? null;
+  const GENERIC_PART = /(^|[^a-z0-9])(\d{4,5})[\s-]*(2rs|zz|2z|rs)?(?![a-z0-9])/i;
+  if (!partNo) {
+    const m = GENERIC_PART.exec(lower);
+    if (m) { partNo = m[3] ? `${m[2]}-${m[3].toUpperCase()}` : m[2]; partRe = GENERIC_PART; }
+  }
+  // The spoken part number becomes '§' so none of its digits is read as a quantity
+  // ("A 42 belt" is not 42 belts, "35 x 52 x 7 paanch piece" is 5).
+  const qtyText = partRe ? lower.replace(partRe, (m, lead) => `${lead} § `) : lower;
 
   // Quantity: "do piece", "2 nos", "teen nag" (and "दो पीस", "तीन नग" after normalising).
   // Clause by clause: the tokenizer drops commas, and "6205, 2 piece" must not read as one number.
-  const clauses = norm.split(/[,;]+/).map((c) => {
-    const tokens = tokenize(c);
+  // Digits that are the part number itself become '§' so they never merge into a quantity
+  // ("6205 do piece" is 2, not 6205). "x2" is split so the 2 can be read.
+  const partDigits = new Set(String(partNo ?? '').match(/\d+/g) ?? []);
+  const partBody = new Set([...partDigits].filter((d) => d.length >= 3)); // "6205", not the "2" of 2RS
+  const clauses = qtyText.split(/[,;]+/).map((c) => {
+    const tokens = tokenize(c.replace(/\bx(\d{1,4})\b/gi, 'x $1')).map((t) => (partBody.has(t) ? '§' : t));
     return { tokens, numbers: findNumbers(tokens) };
   });
   let qty = null;
@@ -107,26 +140,28 @@ export function parseRequest(text, { now = new Date(), defaultArea = null } = {}
       if (QTY_WORDS.has(tokens[n.end]) && Number.isInteger(n.value) && n.value > 0) qty = n.value;
     }
   }
-  // Otherwise a bare number right before the brand, the part number or a part noun:
-  // "Need 3 SKF 6305 ZZ bearings" -> 3, "चार SKF 6205 बेयरिंग" -> 4.
+  // Otherwise a bare number right before the brand, the part number or a part noun
+  // ("Need 3 SKF 6305 ZZ bearings" -> 3, "चार SKF 6205 बेयरिंग" -> 4), after "x" ("x2"),
+  // or right after the part at the end of a clause ("FAG 6205 2RS do").
   if (qty == null) {
-    const partDigits = new Set(String(partNo ?? '').match(/\d+/g) ?? []);
-    const partBody = new Set([...partDigits].filter((d) => d.length >= 3)); // "6205", not the "2" of 2RS
     const isBrand = (t) => KNOWN_BRANDS.some((b) => b.re.test(t ?? ''));
+    const isPart = (t) => t === '§' || PART_NOUNS.has(t);
     outer: for (const { tokens, numbers } of clauses) for (const n of numbers) {
-      const said = tokens.slice(n.start, n.end).join('');
-      if (n.hasDigit && partBody.has(said)) continue; // that's the part number itself
-      if (['line', 'machine', 'mc', 'no', 'number'].includes(tokens[n.start - 1])) continue; // "Line 2 bearing" is a place, not a count
+      if (!Number.isInteger(n.value) || n.value <= 0 || n.value > 10000 || n.range) continue;
+      const prev = tokens[n.start - 1];
       const next = tokens[n.end];
-      const beforePart = next === '§' || (partDigits.size > 0 && partDigits.has(next));
-      if ((PART_NOUNS.has(next) || isBrand(next) || beforePart) && Number.isInteger(n.value) && n.value > 0 && n.value <= 10000 && !n.range) {
+      if (['line', 'machine', 'mc', 'no', 'number'].includes(prev)) continue; // "Line 2 bearing" is a place, not a count
+      const beforePart = PART_NOUNS.has(next) || isBrand(next) || next === '§' || (partDigits.size > 0 && partDigits.has(next));
+      const timesN = prev === 'x' && !/^\d/.test(tokens[n.start - 2] ?? '');
+      const trailing = isPart(prev) && (next == null || AFTER_QTY.has(next));
+      if (beforePart || timesN || trailing) {
         qty = n.value;
         break outer;
       }
     }
   }
 
-  const when = WHEN.find((w) => w.re.test(raw));
+  const when = findWhen(raw);
   const category = part?.category ?? CATEGORY_WORDS.find(([, re]) => re.test(raw))?.[0] ?? null;
   const machine = /\b((?:line|machine|m\/c|mc)\s*(?:no\.?\s*)?\d+[^,.;]*)/i.exec(raw)?.[1]?.trim() ?? null;
 
