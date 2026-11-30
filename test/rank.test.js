@@ -92,3 +92,24 @@ test('landedPrice and isComplete', () => {
 test('empty input', () => {
   assert.deepEqual(rank([]), { ranked: [], topPick: null });
 });
+
+test('review: partial stock and a different brand rank below full exact matches, above out of stock', () => {
+  const { ranked } = rank([
+    { id: 'none', ...base, in_stock: false, qty: 0, unit_price: null, eta_hours: null },
+    { id: 'brand', ...base, spec_match: false, spec_reason: 'Different brand', brand: 'FAG', eta_hours: 0.5 },
+    { id: 'partial', ...base, qty: 1, partial: true, eta_hours: 0.5 },
+    { id: 'full', ...base, eta_hours: 5 },
+    { id: 'spec', ...base, spec_match: false, spec_reason: 'Different spec', eta_hours: 0.5 },
+  ], { requestedQty: 2 });
+  assert.deepEqual(ranked.map((r) => r.id), ['full', 'partial', 'brand', 'none', 'spec']);
+  const why = Object.fromEntries(ranked.map((r) => [r.id, r.reason]));
+  assert.deepEqual(why, { full: null, partial: 'Only 1 of 2', brand: 'Different brand', none: 'Out of stock', spec: 'Different spec' });
+});
+
+test('review: reasons also come from DB rows, where they live in evidence', () => {
+  const { ranked } = rank([
+    { id: 'brand', ...base, spec_match: false, evidence: { spec_reason: 'Different brand' } },
+    { id: 'busy', in_stock: null, unit_price: null, evidence: { status: 'callback' } },
+  ], { requestedQty: 2 });
+  assert.deepEqual(ranked.map((r) => [r.id, r.reason]), [['brand', 'Different brand'], ['busy', 'Busy, call back']]);
+});

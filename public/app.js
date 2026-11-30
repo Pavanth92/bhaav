@@ -385,9 +385,19 @@ function renderDealer(c) {
   if (old) old.replaceWith(node); else $('#dealers').append(node);
 }
 
+/** Why a quote isn't a full exact match, in the card's words. */
+function cardReason(q) {
+  if (!q) return null;
+  if ((q.status ?? q.evidence?.status) === 'callback') return 'Busy, call back';
+  if (q.spec_match === false) return q.spec_reason ?? q.evidence?.spec_reason ?? 'Different spec';
+  if (q.partial ?? q.evidence?.partial) return state.draft?.qty ? `Only ${q.qty} of ${state.draft.qty}` : `Only ${q.qty} in stock`;
+  return null;
+}
+
 function dealerNode(c) {
   const q = c.quote;
-  const mismatch = q && q.spec_match === false;
+  const reason = cardReason(q);
+  const mismatch = Boolean(reason);
   const lastLine = c.lines.at(-1);
   const verify = q?.evidence?.verify ?? [];
 
@@ -397,13 +407,13 @@ function dealerNode(c) {
         el('div', { class: 'dealer-name' }, c.dealerName),
         el('div', { class: 'dealer-area' }, c.area || ''),
       ),
-      el('span', { class: 'state' }, mismatch ? 'Different spec' : STATE_LABEL[c.state] || c.state),
+      el('span', { class: 'state' }, reason ?? (STATE_LABEL[c.state] || c.state)),
     ),
     c.state === 'talking' && lastLine
       ? el('p', { class: 'live-line' }, el('span', { class: 'who' }, lastLine.speaker === 'agent' ? 'Bhaav: ' : 'Dealer: '), lastLine.text)
       : null,
     q ? quoteSummary(q) : null,
-    mismatch ? el('p', { class: 'mismatch-note' }, specNote(q)) : null,
+    mismatch ? el('p', { class: 'mismatch-note' }, reasonNote(q, reason)) : null,
     verify.length
       ? el('ul', { class: 'flags', 'aria-label': 'Needs checking' },
           verify.map((v) => el('li', { class: 'flag' }, `Check ${FIELD_LABEL[v.field] || v.field}`, v.snippet ? ': ' : '', v.snippet ? el('q', {}, v.snippet) : null)))
@@ -444,12 +454,23 @@ function showBanner(text) {
   setMode('simulated');
 }
 
+function reasonNote(q, reason) {
+  if (reason === 'Busy, call back') return 'The dealer was busy and asked to be called back. Tap Ask again.';
+  if (reason.startsWith('Only')) return `${reason} pieces in stock. The rest would need another dealer.`;
+  if (reason === 'Different brand') {
+    const s = q.evidence?.fields?.spec_match?.snippet;
+    return `Offered ${q.brand ?? 'another brand'}, not ${state.draft?.brand ?? 'the brand you asked for'}${s ? `: “${s}”` : '.'}`;
+  }
+  return specNote(q);
+}
+
 function specNote(q) {
   const s = q.evidence?.fields?.spec_match?.snippet;
   return s ? `Offered a different part: “${s}”` : 'Offered a different part from the one you asked for.';
 }
 
 function quoteSummary(q) {
+  if (cardReason(q) === 'Busy, call back') return null;
   if (q.in_stock === false) {
     return el('p', { class: 'quote-line' }, el('b', {}, 'Out of stock'), q.eta_hours != null ? el('span', {}, `Restock in ~${hours(q.eta_hours)}`) : null);
   }
@@ -469,9 +490,9 @@ function renderRanking() {
   const ordered = state.order != null;
   const rows = r.ranked.map((q) => {
     const top = r.topPick && q.dealer_id === r.topPick.dealer_id;
-    const mismatch = q.spec_match === false;
-    const why = mismatch ? el('span', { class: 'why amber' }, 'Different spec')
-      : q.in_stock === false ? el('span', { class: 'why flag' }, 'Out of stock')
+    const reason = q.reason ?? cardReason(q);
+    const mismatch = q.spec_match === false || Boolean(reason?.startsWith('Only'));
+    const why = reason ? el('span', { class: `why ${mismatch ? 'amber' : 'flag'}` }, reason)
         : !q.complete ? el('span', { class: 'why flag' }, `Missing ${['unit_price', 'eta_hours', 'gst_included'].filter((k) => q[k] == null).map((k) => FIELD_LABEL[k]).join(', ')}`)
           : q.needs_verify ? el('span', { class: 'why flag' }, 'Check details')
             : top ? el('span', { class: 'why good' }, 'Best match') : null;

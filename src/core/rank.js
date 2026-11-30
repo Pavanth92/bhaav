@@ -1,6 +1,11 @@
 // rank: order dealer quotes for one request.
 //
-// Priority (strict): exact spec match > in stock (full qty > partial > none) > lowest ETA > lowest landed price.
+// Priority (strict), by tier first:
+//   3  exact spec, full quantity in stock
+//   2  in stock but partial quantity, or a different brand of the same part
+//   1  not in stock (or not known, e.g. "busy, call back")
+//   0  a different spec (variant) altogether
+// then exact spec > in stock (full qty > partial > none) > lowest ETA > lowest landed price.
 // Landed price = unit_price × qty, plus GST (default 18%) when GST is not included.
 // An incomplete quote is never ranked first: if the best-sorted quote is incomplete, the best
 // complete in-stock quote is moved to the top. If there is none, topPick is null.
@@ -28,22 +33,45 @@ function stockScore(q, requestedQty) {
   return 2;
 }
 
+/** Why a quote isn't a full exact match ("Different brand", "Only 1 of 2", …). DB rows keep it in evidence. */
+const specReasonOf = (q) => q.spec_reason ?? q.evidence?.spec_reason ?? (q.spec_match === false || q.spec_match === 0 ? 'Different spec' : null);
+
+function tier(q, requestedQty) {
+  const reason = specReasonOf(q);
+  if (reason && reason !== 'Different brand') return 0;
+  if (!truthy(q.in_stock)) return 1;
+  if (reason === 'Different brand' || stockScore(q, requestedQty) === 1) return 2;
+  return 3;
+}
+
+export function reasonFor(q, requestedQty) {
+  if ((q.status ?? q.evidence?.status) === 'callback') return 'Busy, call back';
+  const spec = specReasonOf(q);
+  if (spec) return spec;
+  if (q.in_stock === false || q.in_stock === 0) return 'Out of stock';
+  if (stockScore(q, requestedQty) === 1) return `Only ${q.qty} of ${requestedQty}`;
+  return null;
+}
+
 /**
  * @param {object[]} quotes  quote objects (extractQuote output or DB rows), any extra keys kept
  * @param {{ requestedQty?: number, gstRate?: number }} [opts]
  * @returns {{ ranked: object[], topPick: object|null }}
- *   each ranked item = { ...quote, rank, landed_price, complete }
+ *   each ranked item = { ...quote, rank, landed_price, complete, reason }
  */
 export function rank(quotes, { requestedQty, gstRate = DEFAULT_GST_RATE } = {}) {
   const items = quotes.map((q, i) => ({
     ...q,
     landed_price: landedPrice(q, { qty: requestedQty, gstRate }),
     complete: isComplete(q),
+    reason: reasonFor(q, requestedQty),
+    _tier: tier(q, requestedQty),
     _i: i,
   }));
 
   const inf = (v) => (v == null ? Infinity : v);
   items.sort((a, b) =>
+    (b._tier - a._tier) ||
     (truthy(b.spec_match) - truthy(a.spec_match)) ||
     (stockScore(b, requestedQty) - stockScore(a, requestedQty)) ||
     (inf(a.eta_hours) - inf(b.eta_hours)) ||
@@ -57,7 +85,7 @@ export function rank(quotes, { requestedQty, gstRate = DEFAULT_GST_RATE } = {}) 
     if (k > 0) items.unshift(...items.splice(k, 1));
   }
 
-  const ranked = items.map(({ _i, ...rest }, idx) => ({ ...rest, rank: idx + 1 }));
+  const ranked = items.map(({ _i, _tier, ...rest }, idx) => ({ ...rest, rank: idx + 1 }));
   const topPick = ranked[0]?.complete ? ranked[0] : null;
   return { ranked, topPick };
 }

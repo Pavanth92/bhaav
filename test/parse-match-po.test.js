@@ -186,3 +186,11 @@ test('review parser: "by Friday" is the coming Friday, 18:00 IST', () => {
   // NOW is Sunday 29 Nov 2026
   assert.equal(parseRequest('I need 10 A42 belts by Friday', { now: NOW }).needed_by, '2026-12-04T18:00:00+05:30');
 });
+
+test('review approval: "mangwao", "bhejo" and "order karo" sound like approval', () => {
+  for (const said of ['Tungabhadra se mangwao', 'Nandi se bhejo', 'Nandi wala order karo']) {
+    assert.ok(soundsLikeApproval(said), said);
+  }
+  assert.equal(matchDealer('Tungabhadra se mangwao', dealers)?.dealerId, 4);
+  assert.equal(matchDealer('Nandi se bhejo', dealers)?.dealerId, 3);
+});

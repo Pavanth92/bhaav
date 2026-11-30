@@ -37,7 +37,7 @@ const close = (a, b) => (a.length >= 2 && a === b) || (a.length >= 3 && b.length
 const TOP_PICK = /\b(pehl[ae]|pahl[ae]|first|top|number\s*(one|1|ek)|sabse\s*upar|best)\b|पहल[ेा]|सबसे ऊपर/i;
 // A short yes with no dealer name: "haan", "haan ji le lo", "theek hai", "हाँ, ले लो". A "no" anywhere blocks it.
 const PLAIN_YES = /^(?!.*(nahi|nahin|\bno\b|\bmat\b|नहीं|नही|मत))[\s,.!।]*(haan|han|haa|ha|ji|jee|yes|ok|okay|theek|thik|bilkul|हाँ|हां|जी|ठीक|बिल्कुल)(?=$|[^\p{L}\p{M}])[\p{L}\p{M}\s,.!।]{0,30}$/iu;
-const INTENT = /\b(le\s*lo|lelo|le\s*lenge|mangwa|mangao|order|book|final|confirm|wala|wale)\b|ले\s*लो|लेलो|मंगवा|ऑर्डर|वाले/i;
+const INTENT = /\b(le\s*lo|lelo|le\s*lenge|mangwa\w*|mangao|bhejo|bhej\s*do|bhijwa\w*|order|book|final|confirm|wala|wale)\b|ले\s*लो|लेलो|मंगवा|भेजो|भेज\s*दो|ऑर्डर|वाले/i;
 
 /**
  * @param {string} utterance

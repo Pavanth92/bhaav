@@ -370,13 +370,17 @@ export class CallHub {
   }
 
   #quoteFromRow(r) {
+    const ev = r.evidence ? JSON.parse(r.evidence) : null;
     return {
       ...r,
+      status: ev?.status ?? 'quoted',
+      partial: ev?.partial ?? false,
+      spec_reason: ev?.spec_reason ?? null,
       in_stock: r.in_stock == null ? null : r.in_stock === 1,
       gst_included: r.gst_included == null ? null : r.gst_included === 1,
       spec_match: r.spec_match == null ? null : r.spec_match === 1,
       needs_verify: r.needs_verify === 1,
-      evidence: r.evidence ? JSON.parse(r.evidence) : null,
+      evidence: ev,
     };
   }
 
