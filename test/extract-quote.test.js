@@ -179,3 +179,71 @@ test('no brand requested and none named: brand is not flagged', () => {
   assert.equal(q.brand, null);
   assert.ok(!q.evidence.verify.some((v) => v.field === 'brand'));
 });
+
+// ---- external review: extractor cases, each after the standard question
+const ASK = A('Stock hai? Rate kya hai, GST ke saath ya alag? Kitni der mein?');
+const ask = (reply) => extractQuote([ASK, D(reply)], REQ, { now: NOW });
+
+test('review: "650 ka ek" is a unit marker, not a price of 1', () => {
+  const q = ask('Haan hai, 650 ka ek, GST alag');
+  assert.equal(q.unit_price, 650);
+  assert.equal(q.gst_included, false);
+  assert.equal(ask('Haan hai, ek ka 650, GST alag').unit_price, 650);
+  assert.equal(ask('Haan hai, 650 per piece, GST alag').unit_price, 650);
+});
+
+test('review: "rate 650, 18% GST extra" -> 650, GST excluded; 18 is never a price', () => {
+  const q = ask('rate 650, 18% GST extra, delivery 4 baje tak');
+  assert.equal(q.unit_price, 650);
+  assert.equal(q.gst_included, false);
+  assert.ok(q.eta_hours > 0);
+});
+
+test('review: "hai, 2 hi piece hai, 680 plus GST, 2 ghante"', () => {
+  const q = ask('hai, 2 hi piece hai, 680 plus GST, 2 ghante');
+  assert.equal(q.in_stock, true);
+  assert.equal(q.qty, 2);
+  assert.equal(q.unit_price, 680);
+  assert.equal(q.eta_hours, 2);
+});
+
+test('review: "ek piece hai bas, 650" -> in stock, qty 1, partial "Only 1 of 2"', () => {
+  const q = ask('ek piece hai bas, 650');
+  assert.equal(q.in_stock, true);
+  assert.equal(q.qty, 1);
+  assert.equal(q.partial, true);
+  assert.match(q.conditions, /Only 1 of 2/);
+  assert.equal(ask('Haan hai, 650 ka ek, GST alag').partial, false, 'no partial flag when qty is not short');
+});
+
+test('review: "FAG ka hai SKF nahi" -> brand FAG, different brand', () => {
+  const q = ask('FAG ka hai SKF nahi, 600 rupaye');
+  assert.equal(q.brand, 'FAG');
+  assert.equal(q.spec_match, false);
+  assert.equal(q.spec_reason, 'Different brand');
+  assert.equal(q.unit_price, 600);
+});
+
+test('review: a busy dealer is a callback, not a blank quote', () => {
+  const q = ask('Bhai abhi busy hoon, baad mein call karo');
+  assert.equal(q.status, 'callback');
+  assert.equal(q.in_stock, null);
+  assert.match(q.conditions, /Busy, call back/);
+  assert.equal(ask('Haan hai, 650 ka ek, GST alag').status, 'quoted');
+});
+
+test('review: English "will deliver by 5 pm" sets the ETA', () => {
+  const q = ask('Yes available, Rs 650 each excluding GST, will deliver by 5 pm');
+  assert.equal(q.in_stock, true);
+  assert.equal(q.unit_price, 650);
+  assert.equal(q.gst_included, false);
+  assert.equal(q.eta_hours, 6); // 11:00 -> 17:00 IST
+});
+
+test('review: earlier behaviour still holds', () => {
+  assert.equal(ask('650... nahi, 700').unit_price, 700);
+  const spec = ask('6205 open hai, 2RS nahi');
+  assert.equal(spec.spec_match, false);
+  assert.equal(spec.spec_reason, 'Different spec');
+  assert.equal(ask('stock nahi hai').in_stock, false);
+});
